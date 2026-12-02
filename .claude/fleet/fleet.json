@@ -2,6 +2,17 @@
   "platforms": ["darwin", "linux"],
   "tools": ["go"],
   "secrets": {},
+  "merge": {
+    "personPaths": [
+      ".github/**",
+      ".claude/**",
+      "CLAUDE.md",
+      ".epics/*/epic.md",
+      ".epics/*/decisions.md",
+      ".epics/*/design/**",
+      "ociinstaller/**"
+    ]
+  },
   "chores": {
     "security-audit": {
       "off": true
