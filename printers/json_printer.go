@@ -3,9 +3,10 @@ package printers
 import (
 	"context"
 	"encoding/json"
-	"github.com/turbot/pipe-fittings/color"
-	"github.com/turbot/pipe-fittings/sanitize"
 	"io"
+
+	"github.com/turbot/pipe-fittings/v2/color"
+	"github.com/turbot/pipe-fittings/v2/sanitize"
 )
 
 type JsonPrinter[T any] struct {
@@ -14,7 +15,7 @@ type JsonPrinter[T any] struct {
 
 func NewJsonPrinter[T any]() (*JsonPrinter[T], error) {
 	return &JsonPrinter[T]{
-		Sanitizer: sanitize.NullSanitizer,
+		Sanitizer: sanitize.Instance,
 	}, nil
 }
 

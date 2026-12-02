@@ -5,25 +5,26 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path"
 	"path/filepath"
 
 	"github.com/Masterminds/semver/v3"
-	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/otiai10/copy"
 	"github.com/spf13/viper"
 	filehelpers "github.com/turbot/go-kit/files"
-	"github.com/turbot/pipe-fittings/app_specific"
-	"github.com/turbot/pipe-fittings/constants"
-	"github.com/turbot/pipe-fittings/error_helpers"
-	"github.com/turbot/pipe-fittings/filepaths"
-	"github.com/turbot/pipe-fittings/modconfig"
-	"github.com/turbot/pipe-fittings/parse"
-	"github.com/turbot/pipe-fittings/utils"
-	"github.com/turbot/pipe-fittings/versionmap"
-	"github.com/turbot/steampipe-plugin-sdk/v5/sperr"
+	"github.com/turbot/pipe-fittings/v2/app_specific"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/filepaths"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
+	"github.com/turbot/pipe-fittings/v2/parse"
+	"github.com/turbot/pipe-fittings/v2/permitted_paths"
+	"github.com/turbot/pipe-fittings/v2/plugin"
+	"github.com/turbot/pipe-fittings/v2/sperr"
+	"github.com/turbot/pipe-fittings/v2/utils"
+	"github.com/turbot/pipe-fittings/v2/versionmap"
 )
 
 type ModInstaller struct {
@@ -37,6 +38,8 @@ type ModInstaller struct {
 	oldRequire *modconfig.Require
 
 	targetMods map[string]*modconfig.ModVersionConstraint
+	// the mod args the command was given, kept so targetMods can be worked out again once the lock is held
+	modArgs []string
 
 	// the final resting place of all dependency mods
 	modsPath string
@@ -52,8 +55,9 @@ type ModInstaller struct {
 	dryRun bool
 	// do we force install even if there are require errors
 	force bool
+	// TODO why does powerpipe care about plugins???
 	// optional map of installed plugin versions
-	pluginVersions *modconfig.PluginVersionMap
+	pluginVersions *plugin.PluginVersionMap
 
 	updateStrategy string
 }
@@ -68,17 +72,19 @@ func NewModInstaller(opts *InstallOpts) (*ModInstaller, error) {
 		return nil, err
 	}
 	i := &ModInstaller{
-		workspacePath:  workspacePath,
-		workspaceMod:   opts.WorkspaceMod,
-		command:        opts.Command,
-		dryRun:         opts.DryRun,
-		force:          opts.Force,
+		workspacePath: workspacePath,
+		workspaceMod:  opts.WorkspaceMod,
+		command:       opts.Command,
+		dryRun:        opts.DryRun,
+		force:         opts.Force,
+		// TODO why does powerpipe care about plugins???
 		pluginVersions: opts.PluginVersions,
 		updateStrategy: opts.UpdateStrategy,
+		modArgs:        opts.ModArgs,
 	}
 
-	if opts.WorkspaceMod.Require != nil {
-		i.oldRequire = opts.WorkspaceMod.Require.Clone()
+	if require := opts.WorkspaceMod.Require; require != nil {
+		i.oldRequire = require.Clone()
 	}
 
 	if err := i.setModsPath(); err != nil {
@@ -106,6 +112,13 @@ func NewModInstaller(opts *InstallOpts) (*ModInstaller, error) {
 
 func (i *ModInstaller) UninstallWorkspaceDependencies(ctx context.Context) error {
 	workspaceMod := i.workspaceMod
+
+	// no other mod command may change this mod location until this one has written mod file and cache
+	unlock, err := i.lockAndRefresh(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	// remove required dependencies from the mod file
 	if len(i.targetMods) == 0 {
@@ -151,6 +164,19 @@ func (i *ModInstaller) UninstallWorkspaceDependencies(ctx context.Context) error
 // InstallWorkspaceDependencies installs all dependencies of the workspace mod
 func (i *ModInstaller) InstallWorkspaceDependencies(ctx context.Context) (err error) {
 	workspaceMod := i.workspaceMod
+	// with <APP>_PERMITTED_ROOT_PATHS set, a workspace holding a symlink that leads outside the permitted folders
+	// installs nothing (checked before the deferred handling below, so --force cannot suppress it)
+	if err := permitted_paths.CheckSymlinks(i.workspacePath); err != nil {
+		return err
+	}
+	// no other mod command may change this mod location until this one has written mod file and cache
+	// (taken before the deferred handling below, so --force cannot suppress a failure to get the lock)
+	unlock, lockErr := i.lockAndRefresh(ctx)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer unlock()
+
 	defer func() {
 		if err != nil && i.force {
 			// suppress the error since this is a forced install
@@ -270,11 +296,42 @@ func (i *ModInstaller) commitShadow(ctx context.Context) error {
 		source := filepath.Join(i.shadowDirPath, entry.Name())
 		destination := filepath.Join(i.modsPath, entry.Name())
 		slog.Debug("copying", source, destination)
+		// the recursive copy truncates existing destination files via os.Create, which
+		// fails on a read-only file. go-git (>= v5.17) writes git pack files read-only,
+		// so a mod re-install or upgrade leaves read-only *.pack/*.idx in the destination;
+		// restore write permission first so they can be overwritten.
+		if err := makeTreeWritable(destination); err != nil {
+			return fmt.Errorf("could not prepare destination '%s' for commit: %w", entry.Name(), err)
+		}
 		if err := copy.Copy(source, destination); err != nil {
 			return fmt.Errorf("could not commit shadow directory '%s': %w", entry.Name(), err)
 		}
 	}
 	return nil
+}
+
+// makeTreeWritable adds owner-write permission to every file and directory under root
+// (which may not exist - a missing root is not an error). It exists because go-git
+// (>= v5.17) writes git pack files read-only (0444); commitShadow's recursive copy
+// cannot truncate a read-only destination file, so a mod re-install/upgrade fails with
+// "permission denied" without this.
+func makeTreeWritable(root string) error {
+	if _, err := os.Stat(root); os.IsNotExist(err) {
+		return nil
+	}
+	return filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if info.Mode()&0o200 != 0 {
+			return nil
+		}
+		return os.Chmod(p, info.Mode()|0o200)
+	})
 }
 
 func (i *ModInstaller) shouldCommitShadow(ctx context.Context, installError error) bool {
@@ -312,18 +369,23 @@ func (i *ModInstaller) installMods(ctx context.Context, parent *modconfig.Mod) (
 	var errors []error
 
 	for _, requiredModVersion := range i.workspaceMod.Require.Mods {
-		// is this mod targetted by the command (i.e. was the mod name passed as an arg
-		// - or else were no args passed, targetting all mods)
-		commandTargettingMod := i.isCommandTargettingMod(requiredModVersion)
+		// refuse a mod which would be installed outside the mods folder, before touching anything
+		if err := i.validateRequirement(requiredModVersion, parent); err != nil {
+			errors = append(errors, err)
+			continue
+		}
+		// is this mod targeted by the command (i.e. was the mod name passed as an arg
+		// - or else were no args passed, targeting all mods)
+		commandTargetingMod := i.isCommandTargetingMod(requiredModVersion)
 
 		// do we have this mod installed for any parent?
-		currentMod, err := i.getModForRequirement(ctx, requiredModVersion, commandTargettingMod)
+		currentMod, err := i.getModForRequirement(ctx, requiredModVersion, commandTargetingMod)
 		if err != nil {
 			errors = append(errors, err)
 			continue
 		}
 
-		if err := i.installModDependenciesRecursively(ctx, requiredModVersion, currentMod, parent, commandTargettingMod); err != nil {
+		if err := i.installModDependenciesRecursively(ctx, requiredModVersion, currentMod, parent, commandTargetingMod); err != nil {
 			errors = append(errors, err)
 		}
 	}
@@ -380,6 +442,10 @@ func (i *ModInstaller) installModDependenciesRecursively(ctx context.Context, re
 	// to get here we have the dependency mod - either we installed it or it was already installed
 	// recursively install its dependencies
 	for _, childDependency := range dependencyMod.Mod.Require.Mods {
+		if err := i.validateRequirement(childDependency, dependencyMod.Mod); err != nil {
+			errors = append(errors, err)
+			continue
+		}
 		childDependencyMod, err := i.getModForRequirement(ctx, childDependency, commandTargettingParent)
 		if err != nil {
 			errors = append(errors, err)
@@ -459,7 +525,7 @@ func (i *ModInstaller) install(ctx context.Context, requiredModVersion *modconfi
 	// create installed version
 	installedModVersion := &versionmap.InstalledModVersion{
 		ResolvedVersionConstraint: resolvedRef,
-		Alias:                     modDef.ShortName,
+		Alias:                     modDef.GetShortName(),
 	}
 
 	return &DependencyMod{
@@ -473,7 +539,10 @@ func (i *ModInstaller) install(ctx context.Context, requiredModVersion *modconfi
 func (i *ModInstaller) installFromTag(dependency *versionmap.ResolvedVersionConstraint) (*modconfig.Mod, error) {
 	// get the temp location to install the mod to
 	dependencyPath := dependency.DependencyPath()
-	destPath := i.getDependencyShadowPath(dependencyPath)
+	destPath, err := i.getInstallPath(dependencyPath)
+	if err != nil {
+		return nil, err
+	}
 
 	// does target dir exist>
 	if _, err := os.Stat(destPath); err == nil {
@@ -512,7 +581,10 @@ func (i *ModInstaller) installFromBranch(_ context.Context, modVersion *modconfi
 	// get the temp location to install the mod to
 	// just use the original constraint as the dependency path
 	dependencyPath := modconfig.BuildModDependencyPath(modVersion.Name, dependencyVersion)
-	destPath := i.getDependencyShadowPath(dependencyPath)
+	destPath, err := i.getInstallPath(dependencyPath)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	// does target dir exist>
 	if _, err := os.Stat(destPath); err == nil {
@@ -556,19 +628,26 @@ func (i *ModInstaller) installFromBranch(_ context.Context, modVersion *modconfi
 
 func (i *ModInstaller) installFromGit(repoName string, gitRefName plumbing.ReferenceName, installPath string) (*git.Repository, error) {
 	// get the mod from git = first try https
-	gitUrl := getGitUrl(repoName, GitUrlModeHTTPS)
+	gitUrl := modGitUrl(repoName, GitUrlModeHTTPS)
 	slog.Debug("installFromGit cloning the repo", gitUrl, gitRefName.String())
 
 	repo, err := i.cloneRepo(gitUrl, gitRefName, installPath)
 
 	if err != nil {
 		// if that failed, try ssh
-		gitUrl := getGitUrl(repoName, GitUrlModeSSH)
+		gitUrl := modGitUrl(repoName, GitUrlModeSSH)
 		slog.Debug(">>> cloning", gitUrl, gitRefName.String())
 		repo, err = i.cloneRepo(gitUrl, gitRefName, installPath)
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	// with <APP>_PERMITTED_ROOT_PATHS set, a repo holding a symlink that leads outside the permitted folders is
+	// refused before anything reads it, and the clone is removed so a forced install cannot copy it to the mods folder
+	if err := permitted_paths.CheckSymlinks(installPath); err != nil {
+		_ = os.RemoveAll(installPath)
+		return nil, fmt.Errorf("cannot install mod '%s': %w", repoName, err)
 	}
 
 	// verify the cloned repo contains a valid modfile
@@ -589,6 +668,13 @@ func (i *ModInstaller) installFromFilepath(_ context.Context, modVersion *modcon
 
 	slog.Debug("installing a local file mod", "file location", filePath)
 
+	// (a folder that does not exist leaves the path empty, and the load below reports it)
+	if filePath != "" {
+		if err := checkLocalMod(modVersion.Name, filePath); err != nil {
+			return nil, nil, err
+		}
+	}
+
 	// now load the installed mod and return it
 	modDef, err := parse.LoadModfile(dependencyVersion.FilePath)
 	if err != nil {
@@ -605,8 +691,8 @@ func (i *ModInstaller) installFromFilepath(_ context.Context, modVersion *modcon
 	return resolvedRef, modDef, nil
 }
 
-// is this command targetting this mod - i.e. mod was included in the args
-func (i *ModInstaller) isCommandTargettingMod(m *modconfig.ModVersionConstraint) bool {
+// is this command targeting this mod - i.e. mod was included in the args
+func (i *ModInstaller) isCommandTargetingMod(m *modconfig.ModVersionConstraint) bool {
 	if len(i.targetMods) == 0 {
 		return true
 	}
@@ -664,6 +750,9 @@ func (i *ModInstaller) loadDependencyMod(ctx context.Context, modVersion *versio
 	var err error
 	// if the mod has a FilePath, just load it
 	if modVersion.DependencyVersion.FilePath != "" {
+		if err := checkLocalMod(modVersion.Name, modVersion.DependencyVersion.FilePath); err != nil {
+			return nil, err
+		}
 		modDefinition, err = parse.LoadModfile(modVersion.DependencyVersion.FilePath)
 		if err != nil {
 			return nil, err
@@ -700,7 +789,13 @@ func (i *ModInstaller) loadDependencyMod(ctx context.Context, modVersion *versio
 func (i *ModInstaller) loadDependencyModFromRoot(ctx context.Context, modInstallRoot string, dependencyPath string) (*modconfig.Mod, error) {
 	slog.Debug("loadDependencyModFromRoot", "dependencyPath", dependencyPath, "modInstallRoot", modInstallRoot)
 
-	modPath := path.Join(modInstallRoot, dependencyPath)
+	modPath, err := resolveDependencyPath(modInstallRoot, dependencyPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkInstalledMod(dependencyPath, modPath); err != nil {
+		return nil, err
+	}
 	modDefinition, err := parse.LoadModfile(modPath)
 	if err != nil {
 		// return nil, sperr.WrapWithMessage(err, "failed to load mod definition for %s from %s", dependencyPath, modInstallRoot)
@@ -719,7 +814,7 @@ func (i *ModInstaller) getUpdateStrategy() string {
 	return i.updateStrategy
 }
 
-// determine whether there is a newer mod version avoilable which satisfies the dependency version constraint
+// determine whether there is a newer mod version available which satisfies the dependency version constraint
 func (i *ModInstaller) newerVersionAvailable(requiredVersion *modconfig.ModVersionConstraint, currentVersion *semver.Version) (bool, error) {
 	// get available versions for this mod
 	includePrerelease := requiredVersion.IsPrerelease()
@@ -802,7 +897,13 @@ func (i *ModInstaller) getLatestCommitForBranch(installedVersion *versionmap.Ins
 		return "", fmt.Errorf("getLatestCommitForBranch called but Installed version has no branch")
 	}
 	// Open the local repository
-	modPath := path.Join(i.modsPath, installedVersion.DependencyPath())
+	modPath, err := i.getDependencyDestPath(installedVersion.DependencyPath())
+	if err != nil {
+		return "", err
+	}
+	if err := checkInstalledMod(installedVersion.DependencyPath(), modPath); err != nil {
+		return "", err
+	}
 	repo, err := i.openRepo(modPath)
 	if err != nil {
 		return "", err
@@ -840,7 +941,13 @@ func (i *ModInstaller) getLatestCommitForTag(installedVersion *versionmap.Instal
 	}
 
 	// Open the local repository
-	modPath := path.Join(i.modsPath, installedVersion.DependencyPath())
+	modPath, err := i.getDependencyDestPath(installedVersion.DependencyPath())
+	if err != nil {
+		return "", err
+	}
+	if err := checkInstalledMod(installedVersion.DependencyPath(), modPath); err != nil {
+		return "", err
+	}
 	repo, err := i.openRepo(modPath)
 	if err != nil {
 		return "", err
@@ -870,19 +977,97 @@ func (i *ModInstaller) getLatestCommitForTag(installedVersion *versionmap.Instal
 	return remoteRef.Hash().String(), nil
 }
 
-// build the path of the temp location to copy this depednency to
-func (i *ModInstaller) getDependencyDestPath(dependencyFullName string) string {
-	return filepath.Join(i.modsPath, dependencyFullName)
+// build the path of the temp location to copy this dependency to
+// (an error if the dependency name would place it outside the mods folder)
+func (i *ModInstaller) getDependencyDestPath(dependencyFullName string) (string, error) {
+	return resolveDependencyPath(i.modsPath, dependencyFullName)
 }
 
 // build the path of the temp location to copy this dependency to
-func (i *ModInstaller) getDependencyShadowPath(dependencyFullName string) string {
-	return filepath.Join(i.shadowDirPath, dependencyFullName)
+// (an error if the dependency name would place it outside the shadow folder)
+// (the shadow folder holds only what was just cloned, and a cloned repo can contain a symlink, so a path
+// going through one is refused too)
+func (i *ModInstaller) getDependencyShadowPath(dependencyFullName string) (string, error) {
+	res, err := filepaths.ResolveInsideNoSymlinks(i.shadowDirPath, dependencyFullName)
+	if err != nil {
+		return "", fmt.Errorf("invalid dependency '%s': %w", dependencyFullName, err)
+	}
+	return res, nil
+}
+
+// getInstallPath returns the shadow folder a dependency is cloned to, after checking that the folder it is later
+// copied to in the mods folder does not go through a symlink either (a mod's repo can contain one, and the copy
+// would follow it out of the mods folder). Only an install writes to the mods folder, so only an install checks this.
+func (i *ModInstaller) getInstallPath(dependencyFullName string) (string, error) {
+	if _, err := filepaths.ResolveInsideNoSymlinks(i.modsPath, dependencyFullName); err != nil {
+		return "", fmt.Errorf("invalid dependency '%s': %w", dependencyFullName, err)
+	}
+	return i.getDependencyShadowPath(dependencyFullName)
+}
+
+// resolveDependencyPath returns the folder of a dependency under the given install root.
+// The dependency name is built from a mod's require block (name, version, branch or tag) or from the
+// lock file, so is untrusted: it must never place the folder outside the root.
+func resolveDependencyPath(installRoot, dependencyFullName string) (string, error) {
+	res, err := filepaths.ResolveInside(installRoot, dependencyFullName)
+	if err != nil {
+		return "", fmt.Errorf("invalid dependency '%s': %w", dependencyFullName, err)
+	}
+	return res, nil
+}
+
+// validateRequirement checks that the folder a required mod would be installed to is inside the mods folder.
+// A local 'path' dependency is not installed under the mods folder: with <APP>_PERMITTED_ROOT_PATHS set, its
+// folder (relative to the parent mod's folder) must be inside the permitted folders.
+func (i *ModInstaller) validateRequirement(requiredModVersion *modconfig.ModVersionConstraint, parent *modconfig.Mod) error {
+	if requiredModVersion.FilePath != "" {
+		filePath := requiredModVersion.FilePath
+		if !filepath.IsAbs(filePath) {
+			filePath = filepath.Join(parent.ModPath, filePath)
+		}
+		if _, err := permitted_paths.Check(filePath); err != nil {
+			return fmt.Errorf("cannot install mod '%s' from its local path: %w", requiredModVersion.Name, err)
+		}
+		return nil
+	}
+	// a mod is cloned into the shadow folder, then copied to the mods folder: check both
+	dependencyPath := requiredModVersion.DependencyPath()
+	for _, getPath := range []func(string) (string, error){i.getDependencyDestPath, i.getDependencyShadowPath} {
+		if _, err := getPath(dependencyPath); err != nil {
+			return fmt.Errorf("cannot install mod '%s': its name, version, branch or tag would place it outside the mods folder: %w", requiredModVersion.Name, err)
+		}
+	}
+	return nil
+}
+
+// checkLocalMod refuses, with <APP>_PERMITTED_ROOT_PATHS set, a local 'path' dependency whose folder is outside
+// the permitted folders or holds a symlink that leads outside them
+func checkLocalMod(name, folder string) error {
+	if _, err := permitted_paths.Check(folder); err != nil {
+		return fmt.Errorf("cannot install mod '%s' from its local path: %w", name, err)
+	}
+	if err := permitted_paths.CheckSymlinks(folder); err != nil {
+		return fmt.Errorf("cannot install mod '%s': %w", name, err)
+	}
+	return nil
+}
+
+// checkInstalledMod refuses, with <APP>_PERMITTED_ROOT_PATHS set, to read an installed dependency whose folder
+// is outside the permitted folders or holds a symlink that leads outside them. An install has already walked the
+// whole workspace, but an uninstall or update reads installed mods without that walk.
+func checkInstalledMod(dependencyPath, modPath string) error {
+	if _, err := permitted_paths.Check(modPath); err != nil {
+		return fmt.Errorf("cannot read dependency mod '%s': %w", dependencyPath, err)
+	}
+	if err := permitted_paths.CheckSymlinks(modPath); err != nil {
+		return fmt.Errorf("cannot read dependency mod '%s': %w", dependencyPath, err)
+	}
+	return nil
 }
 
 // set the mod dependency path
 func (i *ModInstaller) setModDependencyConfig(mod *modconfig.Mod, dependencyPath string) error {
-	return mod.SetDependencyConfig(dependencyPath)
+	return mod.SetDependencyConfigFromPath(dependencyPath)
 }
 
 func (i *ModInstaller) updating() bool {

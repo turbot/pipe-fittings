@@ -6,7 +6,6 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
-	"github.com/turbot/pipe-fittings/constants"
 	"net/netip"
 	"strings"
 	"time"
@@ -14,9 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/turbot/go-kit/helpers"
-	"github.com/turbot/pipe-fittings/queryresult"
-	"github.com/turbot/pipe-fittings/utils"
-	"github.com/turbot/steampipe-plugin-sdk/v5/sperr"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/queryresult"
+	"github.com/turbot/pipe-fittings/v2/sperr"
+	"github.com/turbot/pipe-fittings/v2/utils"
 )
 
 var postgresConnectionStringPrefixes = []string{"postgresql://", "postgres://"}
@@ -58,14 +58,14 @@ func (b *PostgresBackend) init(ctx context.Context) error {
 }
 
 // Connect implements Backend.
-func (b *PostgresBackend) Connect(ctx context.Context, opts ...ConnectOption) (*sql.DB, error) {
+func (b *PostgresBackend) Connect(ctx context.Context, opts ...BackendOption) (*sql.DB, error) {
 	connString := b.originalConnectionString
 	connector, err := NewPgxConnector(connString, b.afterConnectFunc)
 	if err != nil {
 		return nil, sperr.WrapWithMessage(err, "Unable to parse connection string")
 	}
 
-	config := NewConnectConfig(opts)
+	config := NewBackendConfig(opts)
 
 	db := sql.OpenDB(connector)
 	db.SetConnMaxIdleTime(config.MaxConnIdleTime)
@@ -73,7 +73,7 @@ func (b *PostgresBackend) Connect(ctx context.Context, opts ...ConnectOption) (*
 	db.SetMaxOpenConns(config.MaxOpenConns)
 
 	// resolve the required search path
-	if err := b.resolveDesiredSearchPath(ctx, db, config.SearchPathConfig); err != nil {
+	if err := b.resolveDesiredSearchPath(db, config.SearchPathConfig); err != nil {
 		return nil, err
 	}
 	return db, nil
@@ -205,7 +205,7 @@ func (b *PostgresBackend) loadSchemaNames(db *sql.DB) error {
 }
 
 // resolveDesiredSearchPath resolves the desired search path from the prefix or the custom search path
-func (b *PostgresBackend) resolveDesiredSearchPath(ctx context.Context, db *sql.DB, cfg SearchPathConfig) error {
+func (b *PostgresBackend) resolveDesiredSearchPath(db *sql.DB, cfg SearchPathConfig) error {
 	if len(cfg.SearchPath) > 0 && len(cfg.SearchPathPrefix) > 0 {
 		return sperr.WrapWithMessage(ErrInvalidConfig, "cannot specify both search_path and search_path_prefix")
 	}
@@ -220,7 +220,7 @@ func (b *PostgresBackend) resolveDesiredSearchPath(ctx context.Context, db *sql.
 	}
 
 	// must be that the SearchPathPrefix is set
-	requiredSearchPath, err := b.constructSearchPathFromPrefix(ctx, db, cfg)
+	requiredSearchPath, err := b.constructSearchPathFromPrefix(db, cfg)
 	if err != nil {
 		return err
 	}
@@ -230,7 +230,7 @@ func (b *PostgresBackend) resolveDesiredSearchPath(ctx context.Context, db *sql.
 }
 
 // constructSearchPathFromPrefix constructs the search path from the prefix and the original search path
-func (b *PostgresBackend) constructSearchPathFromPrefix(ctx context.Context, db *sql.DB, cfg SearchPathConfig) ([]string, error) {
+func (b *PostgresBackend) constructSearchPathFromPrefix(db *sql.DB, cfg SearchPathConfig) ([]string, error) {
 	searchPathPrefix := b.cleanSearchPath(cfg.SearchPathPrefix)
 	return append(searchPathPrefix, b.originalSearchPath...), nil
 }

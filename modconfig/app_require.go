@@ -2,12 +2,12 @@ package modconfig
 
 import (
 	"fmt"
-	"github.com/turbot/pipe-fittings/app_specific"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/hashicorp/hcl/v2"
-	"github.com/turbot/pipe-fittings/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/app_specific"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
 )
 
 type AppRequire struct {

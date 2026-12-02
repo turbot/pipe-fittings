@@ -2,19 +2,18 @@ package modconfig
 
 import (
 	"fmt"
-	typehelpers "github.com/turbot/go-kit/types"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/turbot/pipe-fittings/hclhelpers"
-	"github.com/turbot/pipe-fittings/modconfig/var_config"
-	"github.com/turbot/pipe-fittings/schema"
-	"github.com/turbot/pipe-fittings/utils"
+	typehelpers "github.com/turbot/go-kit/types"
+	"github.com/turbot/pipe-fittings/v2/cty_helpers"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/perr"
+	"github.com/turbot/pipe-fittings/v2/schema"
+	"github.com/turbot/pipe-fittings/v2/utils"
 	"github.com/turbot/terraform-components/tfdiags"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
-
-// TODO check DescriptionSet - still required?
 
 // Variable is a struct representing a Variable resource
 type Variable struct {
@@ -24,26 +23,32 @@ type Variable struct {
 	// required to allow partial decoding
 	Remain hcl.Body `hcl:",remain" json:"-"`
 
-	Default cty.Value `column:"default_value,jsonb" json:"-"`
-	Type    cty.Type  `column:"var_type,string" json:"-"`
+	Default cty.Value         ` json:"-"`
+	Type    cty.Type          ` json:"-"`
+	Tags    map[string]string `cty:"tags" hcl:"tags,optional" json:"tags,omitempty"`
+	Enum    cty.Value         `json:"-"`
 
-	TypeString string `json:"type"`
-	DefaultGo  any    `json:"value_default"`
-	ValueGo    any    `json:"value"`
-	ModName    string `json:"mod_name"`
+	// TypeString shows the type as specified in the hcl file
+	// or if no type is specified, it derives a type string from the variable value
+	TypeString    string         `json:"type_string"`
+	DefaultGo     any            `json:"value_default"`
+	ValueGo       any            `json:"value"`
+	EnumGo        []any          `json:"enum,omitempty"`
+	ModName       string         `json:"mod_name"`
+	Subtype       hcl.Expression `json:"-"`
+	SubtypeString string         `json:"subtype_string,omitempty"`
 
 	// set after value resolution `column:"value,jsonb"`
-	Value                      cty.Value                      `column:"value,jsonb" json:"-"`
-	ValueSourceType            string                         `column:"value_source,string" json:"-"`
-	ValueSourceFileName        string                         `column:"value_source_file_name,string" json:"-"`
-	ValueSourceStartLineNumber int                            `column:"value_source_start_line_number,integer" json:"-"`
-	ValueSourceEndLineNumber   int                            `column:"value_source_end_line_number,integer" json:"-"`
-	ParsingMode                var_config.VariableParsingMode `json:"-"`
-
-	metadata *ResourceMetadata //nolint:unused // TODO: check this is not used
+	Value                      cty.Value           `json:"-"`
+	ValueSourceType            string              `json:"-"`
+	ValueSourceFileName        string              `json:"-"`
+	ValueSourceStartLineNumber int                 `json:"-"`
+	ValueSourceEndLineNumber   int                 `json:"-"`
+	ParsingMode                VariableParsingMode `json:"-"`
+	Format                     string              `json:"-"`
 }
 
-func NewVariable(v *var_config.Variable, mod *Mod) *Variable {
+func NewVariable(v *RawVariable, mod *Mod) *Variable {
 	var defaultGo interface{} = nil
 	if !v.Default.IsNull() {
 		defaultGo, _ = hclhelpers.CtyToGo(v.Default)
@@ -57,7 +62,7 @@ func NewVariable(v *var_config.Variable, mod *Mod) *Variable {
 				FullName:        fullName,
 				DeclRange:       v.DeclRange,
 				UnqualifiedName: fmt.Sprintf("var.%s", v.Name),
-				blockType:       schema.BlockTypeVariable,
+				BlockType:       schema.BlockTypeVariable,
 			},
 			Mod: mod,
 		},
@@ -70,8 +75,15 @@ func NewVariable(v *var_config.Variable, mod *Mod) *Variable {
 		Type:        v.Type,
 		ParsingMode: v.ParsingMode,
 		ModName:     mod.ShortName,
-		TypeString:  hclhelpers.CtyTypeToHclType(v.Type, v.Default.Type()),
+		Enum:        v.Enum,
+		EnumGo:      v.EnumGo,
+		Format:      v.Format,
 	}
+
+	if v.Title != "" {
+		res.Title = &v.Title
+	}
+
 	// if no type is set and a default _is_ set, use default to set the type
 	if res.Type.Equals(cty.DynamicPseudoType) && !res.Default.IsNull() {
 		res.Type = res.Default.Type()
@@ -80,6 +92,11 @@ func NewVariable(v *var_config.Variable, mod *Mod) *Variable {
 }
 
 func (v *Variable) Equals(other *Variable) bool {
+
+	if v.Enum.Equals(other.Enum) == cty.False {
+		return false
+	}
+
 	return v.ShortName == other.ShortName &&
 		v.FullName == other.FullName &&
 		typehelpers.SafeString(v.Description) == typehelpers.SafeString(other.Description) &&
@@ -88,7 +105,7 @@ func (v *Variable) Equals(other *Variable) bool {
 }
 
 // OnDecoded implements HclResource
-func (v *Variable) OnDecoded(block *hcl.Block, _ ResourceMapsProvider) hcl.Diagnostics {
+func (v *Variable) OnDecoded(block *hcl.Block, _ ModResourcesProvider) hcl.Diagnostics {
 	return nil
 }
 
@@ -114,16 +131,28 @@ func (v *Variable) SetInputValue(value cty.Value, sourceType string, sourceRange
 	v.ValueSourceStartLineNumber = sourceRange.Start.Line
 	v.ValueSourceEndLineNumber = sourceRange.End.Line
 	v.ValueGo, _ = hclhelpers.CtyToGo(value)
+
 	// if type string is not set, derive from the type of value
 	if v.TypeString == "" {
 		v.TypeString = hclhelpers.CtyTypeToHclType(value.Type())
 	}
 
+	if v.Enum != cty.NilVal {
+		// check that the value is in the enum
+		valid, err := hclhelpers.ValidateSettingWithEnum(v.Value, v.Enum)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return perr.BadRequestWithMessage(fmt.Sprintf("value %s not in enum", v.ValueGo))
+		}
+	}
+
 	return nil
 }
 
-func (v *Variable) Diff(other *Variable) *DashboardTreeItemDiffs {
-	res := &DashboardTreeItemDiffs{
+func (v *Variable) Diff(other *Variable) *ModTreeItemDiffs {
+	res := &ModTreeItemDiffs{
 		Item: v,
 		Name: v.Name(),
 	}
@@ -136,11 +165,29 @@ func (v *Variable) Diff(other *Variable) *DashboardTreeItemDiffs {
 		res.AddPropertyDiff("Value")
 	}
 
-	res.populateChildDiffs(v, other)
+	res.PopulateChildDiffs(v, other)
 	return res
 }
 
 // CtyValue implements CtyValueProvider
 func (v *Variable) CtyValue() (cty.Value, error) {
-	return GetCtyValue(v)
+	return cty_helpers.GetCtyValue(v)
+}
+
+// IsLateBinding returns true if the variable has a type which is late binding, i.e. the value is resolved at run time
+// rather than at parse time.
+// These variables are not added to the eval context, but instead are resolved at execution time
+func (v *Variable) IsLateBinding() bool {
+	return IsLateBindingType(v.Type)
+}
+
+func (p *Variable) IsConnectionType() bool {
+	return IsConnectionType(p.Type)
+}
+
+// ClearRemain clears the Remain field and nested Remain fields to free HCL AST memory after parsing
+func (v *Variable) ClearRemain() {
+	v.Remain = nil
+	v.ModTreeItemImpl.ClearRemain()
+	v.ResourceWithMetadataImpl.ClearRemain()
 }

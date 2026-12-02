@@ -7,13 +7,13 @@ import (
 	"path"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/turbot/pipe-fittings/error_helpers"
-	"github.com/turbot/pipe-fittings/funcs"
-	"github.com/turbot/pipe-fittings/hclhelpers"
-	"github.com/turbot/pipe-fittings/modconfig"
-	"github.com/turbot/pipe-fittings/perr"
-	"github.com/turbot/pipe-fittings/schema"
-	"github.com/turbot/pipe-fittings/utils"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/funcs"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
+	"github.com/turbot/pipe-fittings/v2/perr"
+	"github.com/turbot/pipe-fittings/v2/schema"
+	"github.com/turbot/pipe-fittings/v2/utils"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -43,22 +43,22 @@ func LoadModfile(modPath string) (*modconfig.Mod, error) {
 //
 // This function only parse the "mod" block, and does not parse any resources in the mod file
 func ParseModDefinition(modFilePath string, evalCtx *hcl.EvalContext) (*modconfig.Mod, *DecodeResult) {
-	res := newDecodeResult()
+	res := NewDecodeResult()
 
 	fileData, diags := LoadFileData(modFilePath)
-	res.addDiags(diags)
+	res.AddDiags(diags)
 	if diags.HasErrors() {
 		return nil, res
 	}
 
 	body, diags := ParseHclFiles(fileData)
-	res.addDiags(diags)
+	res.AddDiags(diags)
 	if diags.HasErrors() {
 		return nil, res
 	}
 
 	workspaceContent, diags := body.Content(WorkspaceBlockSchema)
-	res.addDiags(diags)
+	res.AddDiags(diags)
 	if diags.HasErrors() {
 		return nil, res
 	}
@@ -72,11 +72,12 @@ func ParseModDefinition(modFilePath string, evalCtx *hcl.EvalContext) (*modconfi
 		return nil, res
 	}
 	var defRange = hclhelpers.BlockRange(block)
-	mod := modconfig.NewMod(block.Labels[0], path.Dir(modFilePath), defRange)
+	modBase := modconfig.NewMod(block.Labels[0], path.Dir(modFilePath), defRange)
 	// set modFilePath
-	mod.SetFilePath(modFilePath)
+	modBase.SetFilePath(modFilePath)
 
-	mod, res = decodeMod(block, evalCtx, mod)
+	mod, decodeRes := decodeMod(block, evalCtx, modBase)
+	res.Merge(decodeRes)
 	if res.Diags.HasErrors() {
 		return nil, res
 	}
@@ -85,7 +86,7 @@ func ParseModDefinition(modFilePath string, evalCtx *hcl.EvalContext) (*modconfi
 
 	// call decode callback
 	diags = mod.OnDecoded(block, nil)
-	res.addDiags(diags)
+	res.AddDiags(diags)
 
 	return mod, res
 }
@@ -95,6 +96,12 @@ func ParseModDefinition(modFilePath string, evalCtx *hcl.EvalContext) (*modconfi
 func ParseMod(_ context.Context, fileData map[string][]byte, parseCtx *ModParseContext) (*modconfig.Mod, error_helpers.ErrorAndWarnings) {
 	utils.LogTime(fmt.Sprintf("ParseMod %s start", parseCtx.CurrentMod.Name()))
 	defer utils.LogTime(fmt.Sprintf("ParseMod %s end", parseCtx.CurrentMod.Name()))
+
+	// verify the modDecoder is set
+	if ModDecoderFunc == nil {
+		return nil, error_helpers.NewErrorsAndWarning(fmt.Errorf("ModDecoderFunc not set - app should populate as part of app_specific init"))
+	}
+	modDecoder := ModDecoderFunc(parseCtx.decoderOptions...)
 
 	body, diags := ParseHclFiles(fileData)
 	if diags.HasErrors() {
@@ -106,6 +113,7 @@ func ParseMod(_ context.Context, fileData map[string][]byte, parseCtx *ModParseC
 		diags = append(diags, moreDiags...)
 		return nil, error_helpers.NewErrorsAndWarning(error_helpers.HclDiagsToError("Failed to load mod", diags))
 	}
+	parseCtx.setResourceFilter(content)
 
 	mod := parseCtx.CurrentMod
 	if mod == nil {
@@ -149,8 +157,10 @@ func ParseMod(_ context.Context, fileData map[string][]byte, parseCtx *ModParseC
 	// continue decoding as long as the number of unresolved blocks decreases
 	prevUnresolvedBlocks := 0
 	for attempts := 0; ; attempts++ {
-		diags = decode(parseCtx)
+		slog.Debug("decode mod start", "decode passes", attempts+1)
+		diags = modDecoder.Decode(parseCtx)
 		if diags.HasErrors() {
+			slog.Error("decode mod failed", "decode passes", attempts+1, "diags", diags)
 			return nil, error_helpers.NewErrorsAndWarning(error_helpers.HclDiagsToError("Failed to decode mod", diags))
 		}
 		// now retrieve the warning strings
@@ -162,6 +172,9 @@ func ParseMod(_ context.Context, fileData map[string][]byte, parseCtx *ModParseC
 			slog.Debug("parse complete with no unresolved blocks", "decode passes", attempts+1)
 			break
 		}
+
+		slog.Debug("decode mod unresolved blocks", "decode passes", attempts+1, "unresolved blocks", unresolvedBlocks)
+
 		// if the number of unresolved blocks has NOT reduced, fail
 		if prevUnresolvedBlocks != 0 && unresolvedBlocks >= prevUnresolvedBlocks {
 			str := parseCtx.FormatDependencies()
@@ -175,49 +188,8 @@ func ParseMod(_ context.Context, fileData map[string][]byte, parseCtx *ModParseC
 	// now tell mod to build tree of resources
 	res.Error = mod.BuildResourceTree(parseCtx.GetTopLevelDependencyMods())
 
+	// Clear Remain fields to free HCL AST memory after parsing is complete
+	modconfig.ClearAllRemain(mod)
+
 	return mod, res
-}
-
-// ParseModRequireAndShortName is used when migrating the workspace lock
-// It loads the require block from the mod file and returns the require object, as well as the mod short name
-// The migration occurs the first time the workspace lock is loaded - this will be when we load the variables
-// the migration is done by simply installing the workspace dependencies
-// At this point we have not yet loaded the full mod definition so the require block is not yet loaded -
-// we need to manually load the require block, as well as the mod short name, which is used as a key in the workspace lock
-func ParseModRequireAndShortName(modFilePath string) (*modconfig.Require, string, hcl.Diagnostics) {
-	fileData, diags := LoadFileData(modFilePath)
-	if diags.HasErrors() {
-		return nil, "", diags
-	}
-
-	body, diags := ParseHclFiles(fileData)
-	if diags.HasErrors() {
-		return nil, "", diags
-	}
-
-	workspaceContent, diags := body.Content(WorkspaceBlockSchema)
-	if diags.HasErrors() {
-		return nil, "", diags
-	}
-
-	// tactical - we also return the mod short name
-	modBlock := hclhelpers.GetFirstBlockOfType(workspaceContent.Blocks, schema.BlockTypeMod)
-	if diags.HasErrors() {
-		return nil, "", diags
-	}
-	modShortName := modBlock.Labels[0]
-
-	requireBlock, diags := modconfig.FindRequireBlock(modBlock)
-	if diags.HasErrors() {
-		return nil, "", diags
-	}
-
-	require, diags := DecodeRequire(requireBlock, &hcl.EvalContext{})
-	// ignore errors - all was care about is whether the require is non-nil
-	if require != nil {
-		moreDiags := require.InitialiseConstraints(requireBlock)
-		diags = append(diags, moreDiags...)
-
-	}
-	return require, modShortName, diags
 }

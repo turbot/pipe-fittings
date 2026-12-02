@@ -4,8 +4,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/turbot/go-kit/helpers"
-	"github.com/turbot/pipe-fittings/constants"
+	"github.com/turbot/pipe-fittings/v2/constants"
 )
 
 // General
@@ -14,7 +15,7 @@ type Query struct {
 	Separator    *string `hcl:"separator" cty:"query_separator"`
 	Header       *bool   `hcl:"header" cty:"query_header"`
 	Multi        *bool   `hcl:"multi" cty:"query_multi"`
-	Timing       *bool   `hcl:"timing" cty:"query_timing"`
+	Timing       *string `hcl:"timing" cty:"query_timing"` // parsed manually
 	AutoComplete *bool   `hcl:"autocomplete" cty:"query_autocomplete"`
 }
 
@@ -61,7 +62,7 @@ func (t *Query) ConfigMap() map[string]interface{} {
 		res[constants.ArgMultiLine] = t.Multi
 	}
 	if t.Timing != nil {
-		res[constants.ArgTiming] = t.Timing
+		res[constants.ArgTiming] = *t.Timing
 	}
 	if t.AutoComplete != nil {
 		res[constants.ArgAutoComplete] = t.AutoComplete
@@ -72,9 +73,6 @@ func (t *Query) ConfigMap() map[string]interface{} {
 // Merge :: merge other options over the the top of this options object
 // i.e. if a property is set in otherOptions, it takes precedence
 func (t *Query) Merge(otherOptions Options) {
-	if _, ok := otherOptions.(*Query); !ok {
-		return
-	}
 	switch o := otherOptions.(type) {
 	case *Query:
 		if o.Output != nil {
@@ -134,4 +132,20 @@ func (t *Query) String() string {
 		str = append(str, fmt.Sprintf("  AutoComplete: %v", *t.AutoComplete))
 	}
 	return strings.Join(str, "\n")
+}
+
+func (t *Query) SetTiming(flag string, r hcl.Range) hcl.Diagnostics {
+	// check the value is valid
+	if _, ok := constants.QueryTimingValueLookup[flag]; !ok {
+		return hcl.Diagnostics{
+			&hcl.Diagnostic{
+				Severity: hcl.DiagError,
+				Summary:  fmt.Sprintf("Invalid timing value '%s', query options support: on, off, verbose, true, false", flag),
+				Subject:  &r,
+			},
+		}
+	}
+	t.Timing = &flag
+
+	return nil
 }

@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path"
@@ -19,7 +20,7 @@ func FileModTime(filePath string) (time.Time, error) {
 	return file.ModTime(), nil
 }
 
-// MoveFile moves a file from source to destiantion.
+// MoveFile moves a file from source to destination.
 //
 //	It first attempts the movement using OS primitives (os.Rename)
 //	If os.Rename fails, it copies the file byte-by-byte to the destination and then removes the source
@@ -118,7 +119,7 @@ func CopyFile(src, dst string) error {
 	return err
 }
 
-func CopyDir(src string, dst string) error {
+func CopyDir(ctx context.Context, src string, dst string) error {
 	srcInfo, err := os.Stat(src)
 	if err != nil {
 		return err
@@ -135,11 +136,14 @@ func CopyDir(src string, dst string) error {
 	}
 
 	for _, obj := range objects {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		srcFilePath := filepath.Join(src, obj.Name())
 		dstFilePath := filepath.Join(dst, obj.Name())
 
 		if obj.IsDir() {
-			err = CopyDir(srcFilePath, dstFilePath)
+			err = CopyDir(ctx, srcFilePath, dstFilePath)
 			if err != nil {
 				return err
 			}
@@ -151,5 +155,48 @@ func CopyDir(src string, dst string) error {
 		}
 	}
 
+	return nil
+}
+
+func IsValidDir(path string) bool {
+	stat, err := os.Stat(path)
+	return err == nil && stat.IsDir()
+}
+
+// MoveDirContents moves all entries (files and subdirectories) from srcDir to destDir, preserving structure.
+func MoveDirContents(ctx context.Context, srcDir, destDir string) error {
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		srcPath := filepath.Join(srcDir, e.Name())
+		destPath := filepath.Join(destDir, e.Name())
+		if e.IsDir() {
+			if err := os.MkdirAll(destPath, 0755); err != nil {
+				return err
+			}
+			// move nested contents recursively
+			if err := MoveDirContents(ctx, srcPath, destPath); err != nil {
+				return err
+			}
+			// remove empty src dir
+			_ = os.Remove(srcPath)
+		} else {
+			// ensure parent exists
+			if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
+				return err
+			}
+			if err := os.Rename(srcPath, destPath); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }

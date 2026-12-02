@@ -44,3 +44,14 @@ func (b *ResourceWithMetadataImpl) AddReference(ref *ResourceReference) {
 func (b *ResourceWithMetadataImpl) GetReferences() []*ResourceReference {
 	return b.References
 }
+
+// GetRemain implements ResourceWithMetadata
+func (b *ResourceWithMetadataImpl) GetResourceWithMetadataRemain() hcl.Body {
+	return b.ResourceWithMetadataImplRemain
+}
+
+// ClearRemain clears the ResourceWithMetadataImplRemain field and nested Remain fields to free HCL AST memory after parsing
+func (b *ResourceWithMetadataImpl) ClearRemain() {
+	b.ResourceWithMetadataImplRemain = nil
+	b.ResourceMetadata.ClearRemain()
+}

@@ -3,14 +3,16 @@ package task
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/turbot/go-kit/helpers"
 	"log/slog"
 	"os"
 
+	filehelpers "github.com/turbot/go-kit/files"
+	"github.com/turbot/go-kit/helpers"
+
 	"github.com/spf13/cobra"
-	"github.com/turbot/pipe-fittings/error_helpers"
-	"github.com/turbot/pipe-fittings/filepaths"
-	"github.com/turbot/pipe-fittings/utils"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/filepaths"
+	"github.com/turbot/pipe-fittings/v2/utils"
 )
 
 const (
@@ -43,6 +45,12 @@ func (r *Runner) saveAvailableVersions(cli *CLIVersionCheckResponse) error {
 func (r *Runner) loadAvailableVersions() (*AvailableVersionCache, error) {
 	utils.LogTime("Runner.getNotifications start")
 	defer utils.LogTime("Runner.getNotifications end")
+
+	// if file does not exist, return nil
+	if !filehelpers.FileExists(filepaths.AvailableVersionsFilePath()) {
+		slog.Debug("no available versions file found")
+		return nil, nil
+	}
 	// TODO graza why not put this in the update check file (later)
 	f, err := os.Open(filepaths.AvailableVersionsFilePath())
 	if err != nil {
@@ -93,7 +101,9 @@ func (r *Runner) displayNotifications(cmd *cobra.Command, cmdArgs []string) erro
 	}
 
 	fmt.Println() //nolint:forbidigo // acceptable
-	table.Render()
+	if err := table.Render(); err != nil {
+		return err
+	}
 	fmt.Println() //nolint:forbidigo // acceptable
 
 	return nil

@@ -28,7 +28,10 @@ var EnvUpdateCheck,
 	EnvConfigPath,
 	EnvLogLevel,
 	EnvGitToken,
-	EnvProfile string
+	EnvPipesToken,
+	EnvProfile,
+	EnvTempDirMaxMb,
+	EnvPermittedRootPaths string
 
 func SetAppSpecificEnvVarKeys(envAppPrefix string) {
 	// set prefix
@@ -61,6 +64,19 @@ func SetAppSpecificEnvVarKeys(envAppPrefix string) {
 	EnvConfigPath = buildEnv("CONFIG_PATH")
 	EnvLogLevel = buildEnv("LOG_LEVEL")
 	EnvGitToken = buildEnv("GIT_TOKEN")
+	EnvPipesToken = buildEnv("PIPES_TOKEN")
+	EnvProfile = buildEnv("PROFILE")
+	EnvTempDirMaxMb = buildEnv("TEMP_DIR_MAX_MB")
+	// a comma-separated list of absolute folders; when set, the readers that follow it only read inside them:
+	// the HCL file functions, the workspace profile's mod_location and snapshot_location, the mods installed and
+	// loaded (a mod holding a symlink that leads outside them is refused, and so is a dependency folder, a require
+	// block's local path or a lock file path outside them), the database values a
+	// mod or a .ppc file supplies (a DuckDB or SQLite file, and
+	// the files a Postgres or MySQL connection string makes the driver read), and the SQL a mod runs on DuckDB
+	// and SQLite (DuckDB is locked to the folders, and SQLite refuses an ATTACH outside them). A host that
+	// opens its own DuckDB files (for example a database and the folders its init script reads) must list
+	// their folders here. See the permitted_paths package.
+	EnvPermittedRootPaths = buildEnv("PERMITTED_ROOT_PATHS")
 }
 
 // buildEnv is a function to construct an application specific env var key

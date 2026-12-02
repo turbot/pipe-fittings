@@ -8,36 +8,69 @@ import (
 	"path/filepath"
 )
 
-func Ungzip(sourceFile string, destDir string) (string, error) {
+const defaultMaxDecompressedSize = 500 << 20 // 500 MB size limit for decompressed data
+
+// define option pattern
+type gzipConfig struct {
+	maxDecompressedSize int64
+}
+type UngzipOption func(*gzipConfig)
+
+func WithMaxDecompressedSize(size int64) UngzipOption {
+	return func(c *gzipConfig) {
+		c.maxDecompressedSize = size
+	}
+}
+
+func Ungzip(sourceFile string, destDir string, opts ...UngzipOption) (string, error) {
+	cfg := &gzipConfig{
+		maxDecompressedSize: defaultMaxDecompressedSize,
+	}
+	for _, opt := range opts {
+		opt(cfg)
+	}
 	r, err := os.Open(sourceFile)
 	if err != nil {
 		return "", err
 	}
+	defer r.Close()
 
 	uncompressedStream, err := gzip.NewReader(r)
 	if err != nil {
 		return "", err
 	}
+	defer uncompressedStream.Close()
+
+	// Limit the amount of data being written to prevent decompression bombs
+	limitedReader := io.LimitReader(uncompressedStream, cfg.maxDecompressedSize)
 
 	destFile := filepath.Join(destDir, uncompressedStream.Name)
 	outFile, err := os.OpenFile(destFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, os.ModePerm)
 	if err != nil {
 		return "", err
 	}
+	defer outFile.Close()
 
-	if _, err := io.Copy(outFile, uncompressedStream); err != nil { //nolint:gosec // TODO G110: Potential DoS vulnerability via decompression bomb
+	n, err := io.Copy(outFile, limitedReader)
+	if err != nil {
 		return "", err
 	}
-
-	outFile.Close()
-	if err := uncompressedStream.Close(); err != nil {
-		return "", err
+	// Check if the data was truncated due to the limit
+	if n == cfg.maxDecompressedSize {
+		return "", fmt.Errorf("data was truncated: limit of %d bytes reached", cfg.maxDecompressedSize)
 	}
 
 	return destFile, nil
 }
 
-// moves a file within an fs partition. panics if movement is attempted between partitions
+func FileExists(filePath string) bool {
+	if _, err := os.Stat(filePath); os.IsNotExist(err) {
+		return false
+	}
+	return true
+}
+
+// MoveFileWithinPartition moves a file within an fs partition. panics if movement is attempted between partitions
 // this is done separately to achieve performance benefits of os.Rename over reading and writing content
 func MoveFileWithinPartition(sourcePath, destPath string) error {
 	if err := os.Rename(sourcePath, destPath); err != nil {
@@ -46,7 +79,7 @@ func MoveFileWithinPartition(sourcePath, destPath string) error {
 	return nil
 }
 
-// moves a folder within an fs partition. panics if movement is attempted between partitions
+// MoveFolderWithinPartition moves a folder within an fs partition. panics if movement is attempted between partitions
 // this is done separately to achieve performance benefits of os.Rename over reading and writing content
 func MoveFolderWithinPartition(sourcePath, destPath string) error {
 	sourceinfo, err := os.Stat(sourcePath)

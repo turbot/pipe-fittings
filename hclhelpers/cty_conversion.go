@@ -3,6 +3,7 @@ package hclhelpers
 import (
 	"fmt"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -13,9 +14,9 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/sagikazarmark/slog-shim"
 	"github.com/turbot/go-kit/helpers"
-	"github.com/turbot/pipe-fittings/error_helpers"
-	"github.com/turbot/pipe-fittings/perr"
-	"github.com/turbot/pipe-fittings/utils"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/perr"
+	"github.com/turbot/pipe-fittings/v2/utils"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/gocty"
 	"github.com/zclconf/go-cty/cty/json"
@@ -215,7 +216,6 @@ func stripQuotes(s string) string {
 }
 
 func CoerceStringToGoBasedOnCtyType(input string, typ cty.Type) (interface{}, error) {
-
 	wanted := typ.FriendlyName()
 
 	// Check if the provided type is one of the supported types
@@ -266,7 +266,6 @@ func CoerceStringToGoBasedOnCtyType(input string, typ cty.Type) (interface{}, er
 			return res, nil
 		}
 	} else {
-
 		fakeFilename := fmt.Sprintf("<value for var.%s>", input)
 		expr, diags := hclsyntax.ParseExpression([]byte(input), fakeFilename, hcl.Pos{Line: 1, Column: 1})
 		if diags.HasErrors() {
@@ -282,7 +281,7 @@ func CoerceStringToGoBasedOnCtyType(input string, typ cty.Type) (interface{}, er
 			return nil, perr.BadRequestWithMessage(errMsg)
 		}
 
-		if typ.IsListType() || typ.IsTupleType() || typ.IsSetType() {
+		if IsListLike(typ) {
 
 			if typ == cty.List(cty.String) || typ == cty.Set(cty.String) {
 				res, err := CtyToGoStringSlice(val, typ)
@@ -447,7 +446,7 @@ func CtyToGoInterfaceSlice(v cty.Value) (val []interface{}, err error) {
 		return nil, nil
 	}
 	ty := v.Type()
-	if !ty.IsListType() && !ty.IsTupleType() {
+	if !IsListLike(ty) {
 		return nil, fmt.Errorf("expected list type")
 	}
 
@@ -483,7 +482,16 @@ func CtyToGoInterfaceSlice(v cty.Value) (val []interface{}, err error) {
 				}
 			}
 		default:
-			return nil, fmt.Errorf("unsupported type %s", v.Type().FriendlyName())
+			if IsListLike(v.Type()) {
+				moreRes, err := CtyToGoInterfaceSlice(v)
+				if err != nil {
+					return nil, err
+				}
+				//nolint:asasalint // this is actually correct, sometime we want to append a slice to a slice
+				res = append(res, moreRes)
+			} else {
+				return nil, fmt.Errorf("unsupported type %s", v.Type().FriendlyName())
+			}
 		}
 	}
 	return res, nil
@@ -760,54 +768,88 @@ func CtyToGo(v cty.Value) (val interface{}, err error) {
 	return
 }
 
+func ctyTypeToHCLString(t cty.Type) string {
+	switch {
+	case t.IsPrimitiveType():
+		switch t {
+		case cty.String:
+			return "string"
+		case cty.Number:
+			return "number"
+		case cty.Bool:
+			return "bool"
+		}
+	case t.IsListType():
+		return fmt.Sprintf("list(%s)", ctyTypeToHCLString(t.ElementType()))
+	case t.IsSetType():
+		return fmt.Sprintf("set(%s)", ctyTypeToHCLString(t.ElementType()))
+	case t.IsMapType():
+		return fmt.Sprintf("map(%s)", ctyTypeToHCLString(t.ElementType()))
+	case t.IsTupleType():
+		types := t.TupleElementTypes()
+		hclTypes := make([]string, len(types))
+		for i, elemType := range types {
+			hclTypes[i] = ctyTypeToHCLString(elemType)
+		}
+		return fmt.Sprintf("tuple([%s])", strings.Join(hclTypes, ", "))
+	case t.IsObjectType():
+		return objectTypeToHCLString(t)
+	}
+
+	if t == cty.DynamicPseudoType {
+		return "any"
+	}
+
+	if t == cty.NilType {
+		return ""
+	}
+
+	return t.FriendlyName()
+}
+
+func objectTypeToHCLString(t cty.Type) string {
+	if !t.IsObjectType() {
+		return "unknown"
+	}
+
+	attributes := t.AttributeTypes()
+
+	// need stable map otherwise testing is difficult
+	keys := make([]string, 0, len(attributes))
+	for key := range attributes {
+		keys = append(keys, key)
+	}
+
+	sort.Strings(keys)
+
+	hclParts := make([]string, 0, len(attributes))
+
+	for _, name := range keys {
+		attrType := attributes[name]
+		hclPart := fmt.Sprintf("%s = %s", name, ctyTypeToHCLString(attrType))
+		hclParts = append(hclParts, hclPart)
+	}
+
+	return fmt.Sprintf("{\n  %s\n}", strings.Join(hclParts, "\n  "))
+}
+
 // CtyTypeToHclType converts a cty type to a hcl type
 // accept multiple types and use the first non null and non dynamic one
 func CtyTypeToHclType(types ...cty.Type) string {
 	// find which if any of the types are non nil and not dynamic
 	t := getKnownType(types)
-	if t == cty.NilType {
-		return ""
-	}
+	// if t == cty.NilType {
+	// 	return ""
+	// }
 
-	friendlyName := t.FriendlyName()
-
-	// func to convert from ctyt aggregate syntax to hcl
-	convertAggregate := func(prefix string) (string, bool) {
-		if strings.HasPrefix(friendlyName, prefix) {
-			return fmt.Sprintf("%s(%s)", strings.TrimSuffix(prefix, " of "), strings.TrimPrefix(friendlyName, prefix)), true
-		}
-		return "", false
-	}
-
-	if convertedName, isList := convertAggregate("list of "); isList {
-		return convertedName
-	}
-	if convertedName, isMap := convertAggregate("map of "); isMap {
-		return convertedName
-	}
-	if convertedName, isSet := convertAggregate("set of "); isSet {
-		return convertedName
-	}
-	if friendlyName == "tuple" {
-		elementTypes := t.TupleElementTypes()
-		if len(elementTypes) == 0 {
-			// we cannot determine the eleemnt type
-			return "list"
-		}
-		// if there are element types, use the first one (assume homogeneous)
-		underlyingType := elementTypes[0]
-		return fmt.Sprintf("list(%s)", CtyTypeToHclType(underlyingType))
-	}
-	if friendlyName == "dynamic" {
-		return ""
-	}
-	return friendlyName
+	val := ctyTypeToHCLString(t)
+	return val
 }
 
-// from a list oif cty typoes, return the first which is non nil and not dynamic
+// from a list of cty typoes, return the first which is non nil and not dynamic
 func getKnownType(types []cty.Type) cty.Type {
 	for _, t := range types {
-		if t != cty.NilType && !t.HasDynamicTypes() {
+		if t != cty.NilType {
 			return t
 		}
 	}

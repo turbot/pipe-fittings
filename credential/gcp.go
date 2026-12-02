@@ -8,9 +8,9 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/turbot/go-kit/helpers"
-	"github.com/turbot/pipe-fittings/modconfig"
-	"github.com/turbot/pipe-fittings/perr"
-	"github.com/turbot/pipe-fittings/utils"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
+	"github.com/turbot/pipe-fittings/v2/perr"
+	"github.com/turbot/pipe-fittings/v2/utils"
 	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/oauth2/google"
 )
@@ -30,15 +30,7 @@ func (c *GcpCredential) getEnv() map[string]cty.Value {
 }
 
 func (c *GcpCredential) CtyValue() (cty.Value, error) {
-	ctyValue, err := modconfig.GetCtyValue(c)
-	if err != nil {
-		return cty.NilVal, err
-	}
-
-	valueMap := ctyValue.AsValueMap()
-	valueMap["env"] = cty.ObjectVal(c.getEnv())
-
-	return cty.ObjectVal(valueMap), nil
+	return ctyValueForCredential(c)
 }
 
 func (c *GcpCredential) Equals(otherCredential Credential) bool {
@@ -109,7 +101,7 @@ func (c *GcpCredential) Resolve(ctx context.Context) (Credential, error) {
 			Scopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
 		}
 
-		credentials, err := google.CredentialsFromJSONWithParams(context.TODO(), creds, credentialParam)
+		credentials, err := google.CredentialsFromJSONWithTypeAndParams(context.TODO(), creds, google.CredentialsType(credData["type"].(string)), credentialParam)
 		if err != nil {
 			return nil, perr.InternalWithMessage("failed to get credentials from JSON " + err.Error())
 		}

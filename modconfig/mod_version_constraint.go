@@ -2,14 +2,16 @@ package modconfig
 
 import (
 	"fmt"
-	filehelpers "github.com/turbot/go-kit/files"
+	"slices"
 	"strings"
+
+	filehelpers "github.com/turbot/go-kit/files"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/turbot/go-kit/helpers"
-	"github.com/turbot/pipe-fittings/error_helpers"
-	"github.com/turbot/pipe-fittings/versionhelpers"
+	"github.com/turbot/pipe-fittings/v2/backend"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/versionhelpers"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -102,6 +104,11 @@ func (m *ModVersionConstraint) Initialise(block *hcl.Block) hcl.Diagnostics {
 		}
 	}
 
+	// a database override must stay inside the permitted folders (when they are set)
+	if diags := m.confineDatabase(); diags.HasErrors() {
+		return diags
+	}
+
 	// only 1 of version, branch, file path or tag should be set
 	// Ensure that only one of version, branch, file path, or tag is set.
 	fields := []string{m.VersionString, m.BranchName, m.FilePath, m.Tag}
@@ -141,6 +148,24 @@ func (m *ModVersionConstraint) Initialise(block *hcl.Block) hcl.Diagnostics {
 	m.Tag = m.VersionString
 	// NOTE: clear the version string
 	m.VersionString = ""
+	return nil
+}
+
+// confineDatabase checks the database override of the require block against the permitted folders, and
+// stores the connection string to use, which can differ from the one written (a file path is resolved)
+func (m *ModVersionConstraint) confineDatabase() hcl.Diagnostics {
+	if m.Database == nil {
+		return nil
+	}
+	connectionString, err := backend.ConfineModConnectionString(*m.Database)
+	if err != nil {
+		return hcl.Diagnostics{&hcl.Diagnostic{
+			Severity: hcl.DiagError,
+			Summary:  err.Error(),
+			Subject:  &m.DefRange,
+		}}
+	}
+	m.Database = &connectionString
 	return nil
 }
 
@@ -186,7 +211,7 @@ func (m *ModVersionConstraint) DependencyPath() string {
 // HasVersion returns whether the mod has a version specified, or is the latest
 // if no version is specified, or the version is "latest", this is the latest version
 func (m *ModVersionConstraint) HasVersion() bool {
-	return !helpers.StringSliceContains([]string{"", "latest", "*"}, m.VersionString)
+	return !slices.Contains([]string{"", "latest", "*"}, m.VersionString)
 }
 
 func (m *ModVersionConstraint) String() string {

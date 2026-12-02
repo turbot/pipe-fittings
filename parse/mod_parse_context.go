@@ -3,27 +3,32 @@ package parse
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	filehelpers "github.com/turbot/go-kit/files"
 	"github.com/turbot/go-kit/helpers"
-	"github.com/turbot/pipe-fittings/app_specific"
-	"github.com/turbot/pipe-fittings/credential"
-	"github.com/turbot/pipe-fittings/hclhelpers"
-	"github.com/turbot/pipe-fittings/inputvars"
-	"github.com/turbot/pipe-fittings/modconfig"
-	"github.com/turbot/pipe-fittings/perr"
-	"github.com/turbot/pipe-fittings/schema"
-	"github.com/turbot/pipe-fittings/utils"
-	"github.com/turbot/pipe-fittings/versionmap"
+	"github.com/turbot/pipe-fittings/v2/app_specific"
+	"github.com/turbot/pipe-fittings/v2/cache"
+	"github.com/turbot/pipe-fittings/v2/connection"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/inputvars"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
+	"github.com/turbot/pipe-fittings/v2/perr"
+	"github.com/turbot/pipe-fittings/v2/schema"
+	"github.com/turbot/pipe-fittings/v2/utils"
+	"github.com/turbot/pipe-fittings/v2/versionmap"
 	"github.com/turbot/terraform-components/terraform"
 	"github.com/zclconf/go-cty/cty"
 )
 
-const rootDependencyNode = "rootDependencyNode"
+const RootDependencyNode = "RootDependencyNode"
 
 type ParseModFlag uint32
 
@@ -46,9 +51,10 @@ type ReferenceTypeValueMap map[string]map[string]cty.Value
 type ModParseContext struct {
 	ParseContext
 
-	// PipelineHcls map[string]*modconfig.Pipeline
-	TriggerHcls     map[string]*modconfig.Trigger
-	IntegrationHcls map[string]modconfig.Integration
+	// if set, only the resources these targets need are decoded (see SetResourceTargets)
+	resourceTargets []ResourceTarget
+	// the resources of each dependency mod that the current mod needs, keyed by mod short name
+	dependencyResourceRefs map[string][]string
 
 	// the mod which is currently being parsed
 	CurrentMod *modconfig.Mod
@@ -64,12 +70,7 @@ type ModParseContext struct {
 	// Variables is a tree of maps of the variables in the current mod and child dependency mods
 	Variables *modconfig.ModVariableMap
 
-	// Credentials are something different, it's not part of the mod, it's not part of the workspace, it is at the same level
-	// with mod and workspace. However it can be reference by the mod, so it needs to be in the parse context
-	Credentials       map[string]credential.Credential
-	CredentialImports map[string]credential.CredentialImport
-	Integrations      map[string]modconfig.Integration
-	Notifiers         map[string]modconfig.Notifier
+	PipelingConnections map[string]connection.PipelingConnection
 
 	ParentParseCtx *ModParseContext
 
@@ -92,21 +93,30 @@ type ModParseContext struct {
 	topLevelDependencyMods modconfig.ModMap
 	// if we are loading dependency mod, this contains the details
 	DependencyConfig *ModDependencyConfig
-	resourceMaps     *modconfig.ResourceMaps
-	// mutex to control access to topLevelDependencyMods and resourceMaps when asyncronously adding dependency mods
-	depLock sync.Mutex
+	modResources     modconfig.ModResources
+	// map of late binding variable values
+	// - this is added to the eval context if includeLateBindingResourcesInEvalContext is true
+	lateBindingVars map[string]cty.Value
+
+	// do we support late binding resources?
+	supportLateBinding bool
+	// if connections are early binding, this map contains the connection values
+	connectionValueMap map[string]cty.Value
+
+	// tactical: should temporary connections be added to the reference values?
+	// this is a temporary solution until the 2 methods of determining runtime dependencies are merged
+	includeLateBindingResourcesInEvalContext bool
+
+	// mutex to control access to topLevelDependencyMods and modResources when asyncronously adding dependency mods
+	depLock         sync.Mutex
+	configValueMaps map[string]map[string]cty.Value
+	decoderOptions  []DecoderOption
 }
 
-func NewModParseContext(workspaceLock *versionmap.WorkspaceLock, rootEvalPath string, opts ...ModParseContextOption) *ModParseContext {
+func NewModParseContext(workspaceLock *versionmap.WorkspaceLock, rootEvalPath string, opts ...ModParseContextOption) (*ModParseContext, error) {
 	parseContext := NewParseContext(rootEvalPath)
 	c := &ModParseContext{
 		ParseContext: parseContext,
-
-		// TODO: fix this issue
-		// TODO: temporary mapping until we sort out merging Flowpipe and Steampipe
-		// PipelineHcls: make(map[string]*modconfig.Pipeline),
-		TriggerHcls:     make(map[string]*modconfig.Trigger),
-		IntegrationHcls: make(map[string]modconfig.Integration),
 
 		WorkspaceLock: workspaceLock,
 
@@ -117,6 +127,10 @@ func NewModParseContext(workspaceLock *versionmap.WorkspaceLock, rootEvalPath st
 		referenceValues: map[string]ReferenceTypeValueMap{
 			"local": make(ReferenceTypeValueMap),
 		},
+		lateBindingVars: make(map[string]cty.Value),
+		// default to supporting late binding
+		supportLateBinding: true,
+		configValueMaps:    make(map[string]map[string]cty.Value),
 	}
 
 	// apply options
@@ -124,20 +138,37 @@ func NewModParseContext(workspaceLock *versionmap.WorkspaceLock, rootEvalPath st
 		opt(c)
 	}
 	// add root node - this will depend on all other nodes
-	c.dependencyGraph = c.newDependencyGraph()
-	c.buildEvalContext()
+	c.DependencyGraph = c.newDependencyGraph()
 
-	return c
+	// if we DO NOT support late binding resources, we need to build the connection value map now
+	if !c.supportLateBinding {
+		if err := c.buildConnectionValueMap(); err != nil {
+			return nil, err
+		}
+	}
+	c.RebuildEvalContext()
+
+	return c, nil
 }
 
-func NewChildModParseContext(parent *ModParseContext, modVersion *versionmap.ResolvedVersionConstraint, rootEvalPath string) *ModParseContext {
+func NewChildModParseContext(parent *ModParseContext, modVersion *versionmap.ResolvedVersionConstraint, rootEvalPath string) (*ModParseContext, error) {
 	// create a child run context
-	child := NewModParseContext(parent.WorkspaceLock, rootEvalPath,
+	child, err := NewModParseContext(parent.WorkspaceLock, rootEvalPath,
 		WithParseFlags(parent.Flags),
-		WithListOptions(parent.ListOptions))
+		WithListOptions(parent.ListOptions),
+		WithLateBinding(parent.supportLateBinding),
+		WithConnections(parent.PipelingConnections),
+		WithDecoderOptions(parent.decoderOptions...),
+		WithConfigValueMap(parent.configValueMaps))
 
-	// copy our block types
+	if err != nil {
+		return nil, err
+	}
+	// copy our block types and exclusions
 	child.blockTypes = parent.blockTypes
+	child.blockTypeExclusions = parent.blockTypeExclusions
+	child.resourceTargets = parent.resourceTargets
+
 	// set the child's parent
 	child.ParentParseCtx = parent
 	// set the dependency config
@@ -151,10 +182,10 @@ func NewChildModParseContext(parent *ModParseContext, modVersion *versionmap.Res
 			child.AddVariablesToEvalContext()
 		}
 	}
-	child.Credentials = parent.Credentials
-	child.Integrations = parent.Integrations
-	child.CredentialImports = parent.CredentialImports
-	child.Notifiers = parent.Notifiers
+	child.connectionValueMap = parent.connectionValueMap
+
+	// ensure to inherit the value of includeLateBindingResourcesInEvalContext
+	child.includeLateBindingResourcesInEvalContext = parent.includeLateBindingResourcesInEvalContext
 
 	// if this is a filepath dependency, we need to exclude hidden files underneath the target filepath
 	// (so we ignore any .steampipe or .powerpipe folders under the mod folder)
@@ -168,7 +199,7 @@ func NewChildModParseContext(parent *ModParseContext, modVersion *versionmap.Res
 		child.ListOptions.Exclude = nil
 
 	}
-	return child
+	return child, nil
 }
 
 func (m *ModParseContext) EnsureWorkspaceLock(mod *modconfig.Mod) error {
@@ -202,12 +233,25 @@ func (m *ModParseContext) PeekParent() string {
 }
 
 // VariableValueCtyMap converts a map of variables to a map of the underlying cty value
-func VariableValueCtyMap(variables map[string]*modconfig.Variable) map[string]cty.Value {
-	ret := make(map[string]cty.Value, len(variables))
+// Note: if the variable type is a late binding type (i.e. PipelingConnection), DO NOT add to map
+func VariableValueCtyMap(variables map[string]*modconfig.Variable, supportLateBinding bool) (ret, lateBindingVars, lateBindingVarDeps map[string]cty.Value) {
+	lateBindingVarDeps = make(map[string]cty.Value)
+	ret = make(map[string]cty.Value, len(variables))
+	lateBindingVars = make(map[string]cty.Value, len(variables))
 	for k, v := range variables {
-		ret[k] = v.Value
+		if supportLateBinding && v.IsLateBinding() {
+			// if the variable is a late binding variable, build a cty value containing all referenced connections
+			resourceNames, ok := ConnectionNamesValueFromCtyValue(v.Value)
+			if ok {
+				// add to late binding vars map
+				lateBindingVars[v.GetShortName()] = v.Value
+				lateBindingVarDeps[v.GetShortName()] = resourceNames
+			}
+		} else {
+			ret[k] = v.Value
+		}
 	}
-	return ret
+	return ret, lateBindingVars, lateBindingVarDeps
 }
 
 // AddInputVariableValues adds evaluated variables to the run context.
@@ -225,7 +269,7 @@ func (m *ModParseContext) AddInputVariableValues(inputVariables *modconfig.ModVa
 func (m *ModParseContext) AddVariablesToEvalContext() {
 	m.addRootVariablesToReferenceMap()
 	m.addDependencyVariablesToReferenceMap()
-	m.buildEvalContext()
+	m.RebuildEvalContext()
 }
 
 // addRootVariablesToReferenceMap sets the Variables property
@@ -235,7 +279,13 @@ func (m *ModParseContext) addRootVariablesToReferenceMap() {
 	variables := m.Variables.RootVariables
 	// write local variables directly into referenceValues map
 	// NOTE: we add with the name "var" not "variable" as that is how variables are referenced
-	m.referenceValues["local"]["var"] = VariableValueCtyMap(variables)
+	varCtyMap, lateBindingVars, lateBindingVarDeps := VariableValueCtyMap(variables, m.supportLateBinding)
+	m.referenceValues["local"]["var"] = varCtyMap
+	// store the late binding vars in case we need to add them (to parse pipeline params for example)
+	maps.Copy(m.lateBindingVars, lateBindingVars)
+	// add late binding variables deps to reference values
+	m.addLateBindingVariablesToReferenceValues(m.referenceValues["local"], lateBindingVarDeps)
+
 }
 
 // addDependencyVariablesToReferenceMap adds the dependency variables to the referenceValues map
@@ -249,7 +299,17 @@ func (m *ModParseContext) addDependencyVariablesToReferenceMap() {
 		if m.referenceValues[alias] == nil {
 			m.referenceValues[alias] = make(ReferenceTypeValueMap)
 		}
-		m.referenceValues[alias]["var"] = VariableValueCtyMap(depVars.RootVariables)
+
+		varCtyMap, lateBindingVars, lateBindingVarDeps := VariableValueCtyMap(depVars.RootVariables, m.supportLateBinding)
+		m.referenceValues[alias]["var"] = varCtyMap
+		if m.lateBindingVars == nil {
+			m.lateBindingVars = make(map[string]cty.Value)
+		}
+		// store the late binding vars in case we need to add them (to parse pipeline params for example)
+		maps.Copy(m.lateBindingVars, lateBindingVars)
+		// add late binding variables deps to reference values
+		m.addLateBindingVariablesToReferenceValues(m.referenceValues["local"], lateBindingVarDeps)
+
 	}
 }
 
@@ -267,9 +327,9 @@ func (m *ModParseContext) AddModResources(mod *modconfig.Mod) hcl.Diagnostics {
 	// do not add variables (as they have already been added)
 	// if the resource is for a dependency mod, do not add locals
 	shouldAdd := func(item modconfig.HclResource) bool {
-		if item.BlockType() == schema.BlockTypeMod ||
-			item.BlockType() == schema.BlockTypeVariable ||
-			item.BlockType() == schema.BlockTypeLocals && item.(modconfig.ModItem).GetMod().ShortName != m.CurrentMod.ShortName {
+		if item.GetBlockType() == schema.BlockTypeMod ||
+			item.GetBlockType() == schema.BlockTypeVariable ||
+			item.GetBlockType() == schema.BlockTypeLocals && item.(modconfig.ModItem).GetMod().GetShortName() != m.CurrentMod.ShortName {
 			return false
 		}
 		return true
@@ -295,7 +355,7 @@ func (m *ModParseContext) AddModResources(mod *modconfig.Mod) hcl.Diagnostics {
 	}
 
 	// rebuild the eval context
-	m.buildEvalContext()
+	m.RebuildEvalContext()
 	return diags
 }
 
@@ -306,6 +366,68 @@ func (m *ModParseContext) SetDecodeContent(content *hcl.BodyContent, fileData ma
 		m.topLevelBlocks[b] = struct{}{}
 	}
 	m.ParseContext.SetDecodeContent(content, fileData)
+}
+
+// SetResourceTargets makes the load decode only the resources that the targets need: the targets, and the
+// resources they reference, directly or indirectly, in this mod and its dependency mods.
+// Blocks that are not resources (mod, variable and locals) are always decoded.
+func (m *ModParseContext) SetResourceTargets(targets ...ResourceTarget) {
+	if len(targets) > 0 {
+		m.resourceTargets = targets
+	}
+}
+
+// HasResourceTargets returns whether only the resources that some targets need are decoded
+func (m *ModParseContext) HasResourceTargets() bool {
+	return m.resourceTargets != nil
+}
+
+// ResolveResourceFilter decides which resources of the current mod to decode, if the load has resource targets.
+// LoadMod calls it before it loads the dependency mods, as it also decides which of their resources are needed.
+func (m *ModParseContext) ResolveResourceFilter(fileData map[string][]byte) error {
+	if m.resourceTargets == nil {
+		return nil
+	}
+	body, diags := ParseHclFiles(fileData)
+	if diags.HasErrors() {
+		return error_helpers.HclDiagsToError("Failed to load all mod source files", diags)
+	}
+	content, diags := body.Content(WorkspaceBlockSchema)
+	if diags.HasErrors() {
+		return error_helpers.HclDiagsToError("Failed to load mod", diags)
+	}
+	m.setResourceFilter(content)
+	return nil
+}
+
+// setResourceFilter sets the resource filter for the current mod, if the load has resource targets and it is not already set
+func (m *ModParseContext) setResourceFilter(content *hcl.BodyContent) {
+	if m.resourceTargets == nil || m.resourceFilter != nil {
+		return
+	}
+	modName := m.CurrentMod.ShortName
+	var required, optional []string
+	for _, t := range m.resourceTargets {
+		switch t.Mod {
+		case "":
+			optional = append(optional, t.Name)
+		case modName:
+			required = append(required, t.Name)
+		}
+	}
+	if m.ParentParseCtx != nil {
+		required = append(required, m.ParentParseCtx.dependencyResourceRefs[modName]...)
+	}
+	needed, dependencyRefs, ok := neededResources(content, modName, required, optional)
+	if !ok {
+		// decode every resource, in this mod and in its dependency mods
+		slog.Debug("decoding all resources: cannot tell which resources the targets need", "mod", modName)
+		m.resourceTargets = nil
+		return
+	}
+	slog.Debug("decoding only the resources the targets need", "mod", modName, "resources", len(needed))
+	m.resourceFilter = needed
+	m.dependencyResourceRefs = dependencyRefs
 }
 
 // AddDependencies :: the block could not be resolved as it has dependencies
@@ -334,7 +456,7 @@ func (m *ModParseContext) AddResource(resource modconfig.HclResource) hcl.Diagno
 	}
 
 	// rebuild the eval context
-	m.buildEvalContext()
+	m.RebuildEvalContext()
 
 	return nil
 }
@@ -358,51 +480,50 @@ func (m *ModParseContext) GetMod(modShortName string) *modconfig.Mod {
 	return nil
 }
 
-func (m *ModParseContext) GetResourceMaps() *modconfig.ResourceMaps {
-	if m.resourceMaps != nil {
-		return m.resourceMaps
-
+func (m *ModParseContext) GetModResources() modconfig.ModResources {
+	if m.modResources != nil {
+		return m.modResources
 	}
 
-	m.setResourceMaps()
-	return m.resourceMaps
+	m.setModResources()
+	return m.modResources
 }
 
-func (m *ModParseContext) setResourceMaps() {
-	utils.LogTime(fmt.Sprintf("ModParseContext.setResourceMaps %p", m))
-	defer utils.LogTime(fmt.Sprintf("ModParseContext.setResourceMaps %p end", m))
+func (m *ModParseContext) setModResources() {
+	utils.LogTime(fmt.Sprintf("ModParseContext.setModResources %p", m))
+	defer utils.LogTime(fmt.Sprintf("ModParseContext.setModResources %p end", m))
 
 	// get a map of top level loaded dep mods
 	deps := m.GetTopLevelDependencyMods()
 
 	// use the current mod as the base resource map
-	sourceResourceMaps := make([]*modconfig.ResourceMaps, 0, len(deps)+1)
+	sourceModResources := make([]modconfig.ModResources, 0, len(deps)+1)
 
-	sourceResourceMaps = append(sourceResourceMaps, m.CurrentMod.GetResourceMaps())
+	sourceModResources = append(sourceModResources, m.CurrentMod.GetModResources())
 
 	// merge in the top level resources of the dependency mods
 	for _, dep := range deps {
-		sourceResourceMaps = append(sourceResourceMaps, dep.GetResourceMaps().TopLevelResources())
+		sourceModResources = append(sourceModResources, dep.GetModResources().TopLevelResources())
 	}
 
-	m.resourceMaps = modconfig.NewResourceMaps(m.CurrentMod, sourceResourceMaps...)
+	m.modResources = modconfig.NewModResources(m.CurrentMod, sourceModResources...)
 }
 
 func (m *ModParseContext) GetResource(parsedName *modconfig.ParsedResourceName) (resource modconfig.HclResource, found bool) {
-	return m.GetResourceMaps().GetResource(parsedName)
+	return m.GetModResources().GetResource(parsedName)
 }
 
-// build the eval context from the cached reference values
-func (m *ModParseContext) buildEvalContext() {
+// RebuildEvalContext the eval context from the cached reference values
+func (m *ModParseContext) RebuildEvalContext() {
 	// convert reference values to cty objects
-	referenceValues := make(map[string]cty.Value)
+	variables := make(map[string]cty.Value)
 
 	// now for each mod add all the values
 	for mod, modMap := range m.referenceValues {
 		// TODO: this code is from steampipe, looks like there's a special treatment if the mod is named "local"?
 		if mod == "local" {
 			for k, v := range modMap {
-				referenceValues[k] = cty.ObjectVal(v)
+				variables[k] = cty.ObjectVal(v)
 			}
 			continue
 		}
@@ -413,7 +534,7 @@ func (m *ModParseContext) buildEvalContext() {
 		// TODO: this code is from steampipe, looks like there's a special treatment if the mod is named "local"?
 		if mod == "local" {
 			for k, v := range modMap {
-				referenceValues[k] = cty.ObjectVal(v)
+				variables[k] = cty.ObjectVal(v)
 			}
 		} else {
 			for refType, typeValueMap := range modMap {
@@ -421,29 +542,56 @@ func (m *ModParseContext) buildEvalContext() {
 			}
 		}
 		// now convert the referenceValues itself to a cty object
-		referenceValues[mod] = cty.ObjectVal(refTypeMap)
+		variables[mod] = cty.ObjectVal(refTypeMap)
 	}
 
-	varValueNotifierMap := make(map[string]cty.Value)
+	// add in any config value maps	(these will be values of global config items which may be referred to -
+	// e.g. Flowpipe adds Notifiers)
+	for name, valueMap := range m.configValueMaps {
+		variables[name] = cty.ObjectVal(valueMap)
+	}
 
-	for k, i := range m.Notifiers {
-		var err error
-		varValueNotifierMap[k], err = i.CtyValue()
-		if err != nil {
-			slog.Warn("failed to convert notifier to cty value", "notifier", i.Name(), "error", err)
+	if !m.supportLateBinding && len(m.PipelingConnections) > 0 {
+		variables[schema.BlockTypeConnection] = cty.ObjectVal(m.connectionValueMap)
+	}
+	// should we include connections
+	if m.supportLateBinding && m.includeLateBindingResourcesInEvalContext {
+		if len(m.PipelingConnections) > 0 {
+			cacheKey := m.ParseContext.RootEvalPath + ":pipeling_connections"
+			connMapI, found := cache.GetCache().Get(cacheKey)
+			if !found {
+				connMap := BuildTemporaryConnectionMapForEvalContext(m.PipelingConnections)
+				variables[schema.BlockTypeConnection] = cty.ObjectVal(connMap)
+				cache.GetCache().SetWithTTL(cacheKey, connMap, 24*time.Hour)
+			} else {
+				connMap := connMapI.(map[string]cty.Value)
+				variables[schema.BlockTypeConnection] = cty.ObjectVal(connMap)
+			}
+		}
+
+		if len(m.lateBindingVars) > 0 {
+			var vars map[string]cty.Value
+			if currentVars, gotVars := variables[schema.AttributeVar]; gotVars {
+				vars = currentVars.AsValueMap()
+			}
+			if vars == nil {
+				vars = make(map[string]cty.Value)
+			}
+			for k, v := range m.lateBindingVars {
+				vars[k] = v
+			}
+			// convert back to cty object
+			variables[schema.AttributeVar] = cty.ObjectVal(vars)
 		}
 	}
-
-	referenceValues[schema.BlockTypeNotifier] = cty.ObjectVal(varValueNotifierMap)
-
 	// rebuild the eval context
-	m.ParseContext.BuildEvalContext(referenceValues)
+	m.ParseContext.BuildEvalContext(variables)
 }
 
 // store the resource as a cty value in the reference valuemap
 func (m *ModParseContext) storeResourceInReferenceValueMap(resource modconfig.HclResource) hcl.Diagnostics {
 	// add resource to variable map
-	ctyValue, diags := m.getResourceCtyValue(resource)
+	ctyValue, diags := m.GetResourceCtyValue(resource)
 	if diags.HasErrors() {
 		return diags
 	}
@@ -458,74 +606,6 @@ func (m *ModParseContext) storeResourceInReferenceValueMap(resource modconfig.Hc
 	delete(m.UnresolvedBlocks, n)
 
 	return nil
-}
-
-// convert a HclResource into a cty value, taking into account nested structs
-func (m *ModParseContext) getResourceCtyValue(resource modconfig.HclResource) (cty.Value, hcl.Diagnostics) {
-	ctyValue, err := resource.(modconfig.CtyValueProvider).CtyValue()
-	if err != nil {
-		return cty.Zero, m.errToCtyValueDiags(resource, err)
-	}
-	// if this is a value map, merge in the values of base structs
-	// if it is NOT a value map, the resource must have overridden CtyValue so do not merge base structs
-	if ctyValue.Type().FriendlyName() != "object" {
-		return ctyValue, nil
-	}
-	// TODO [node_reuse] fetch nested structs and serialise automatically https://github.com/turbot/steampipe/issues/2924
-	valueMap := ctyValue.AsValueMap()
-	if valueMap == nil {
-		valueMap = make(map[string]cty.Value)
-	}
-	base := resource.GetHclResourceImpl()
-	if err := m.mergeResourceCtyValue(base, valueMap); err != nil {
-		return cty.Zero, m.errToCtyValueDiags(resource, err)
-	}
-
-	if qp, ok := resource.(modconfig.QueryProvider); ok {
-		base := qp.GetQueryProviderImpl()
-		if err := m.mergeResourceCtyValue(base, valueMap); err != nil {
-			return cty.Zero, m.errToCtyValueDiags(resource, err)
-		}
-	}
-
-	if treeItem, ok := resource.(modconfig.ModTreeItem); ok {
-		base := treeItem.GetModTreeItemImpl()
-		if err := m.mergeResourceCtyValue(base, valueMap); err != nil {
-			return cty.Zero, m.errToCtyValueDiags(resource, err)
-		}
-	}
-	return cty.ObjectVal(valueMap), nil
-}
-
-// merge the cty value of the given interface into valueMap
-// (note: this mutates valueMap)
-func (m *ModParseContext) mergeResourceCtyValue(resource modconfig.CtyValueProvider, valueMap map[string]cty.Value) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("panic in mergeResourceCtyValue: %s", helpers.ToError(r).Error())
-		}
-	}()
-	ctyValue, err := resource.CtyValue()
-	if err != nil {
-		return err
-	}
-	if ctyValue == cty.Zero {
-		return nil
-	}
-	// merge results
-	for k, v := range ctyValue.AsValueMap() {
-		valueMap[k] = v
-	}
-	return nil
-}
-
-func (m *ModParseContext) errToCtyValueDiags(resource modconfig.HclResource, err error) hcl.Diagnostics {
-	return hcl.Diagnostics{&hcl.Diagnostic{
-		Severity: hcl.DiagError,
-		Summary:  fmt.Sprintf("failed to convert resource '%s' to its cty value", resource.Name()),
-		Detail:   err.Error(),
-		Subject:  resource.GetDeclRange(),
-	}}
 }
 
 func (m *ModParseContext) addReferenceValue(resource modconfig.HclResource, value cty.Value) hcl.Diagnostics {
@@ -620,7 +700,7 @@ func (m *ModParseContext) AddLoadedDependencyMod(mod *modconfig.Mod) {
 	defer m.depLock.Unlock()
 
 	m.topLevelDependencyMods[mod.DependencyName] = mod
-	m.resourceMaps.AddMaps(mod.ResourceMaps.TopLevelResources())
+	m.modResources.AddMaps(mod.GetModResources().TopLevelResources())
 }
 
 // GetTopLevelDependencyMods build a mod map of top level loaded dependencies, keyed by mod name
@@ -631,7 +711,7 @@ func (m *ModParseContext) GetTopLevelDependencyMods() modconfig.ModMap {
 func (m *ModParseContext) SetCurrentMod(mod *modconfig.Mod) error {
 	m.CurrentMod = mod
 	// populate the resource maps
-	m.setResourceMaps()
+	m.setModResources()
 	// now we have the mod, load any arg values from the mod require - these will be passed to dependency mods
 	return m.loadModRequireArgs()
 }
@@ -655,8 +735,12 @@ func (m *ModParseContext) loadModRequireArgs() error {
 	if err := m.validateModRequireValues(depModVarValues); err != nil {
 		return err
 	}
+
 	// now update the variables map with the input values
-	inputvars.SetVariableValues(depModVarValues, m.Variables)
+	err = inputvars.SetVariableValues(depModVarValues, m.Variables)
+	if err != nil {
+		return err
+	}
 
 	// now add  overridden variables into eval context - in case the root mod references any dependency variable values
 	m.AddVariablesToEvalContext()
@@ -772,61 +856,13 @@ func (m *ModParseContext) getErrorStringForUnresolvedArg(parsedVarName *modconfi
 }
 
 func (m *ModParseContext) getModRequireBlock() *hclsyntax.Block {
-	for _, b := range m.CurrentMod.ResourceWithMetadataImplRemain.(*hclsyntax.Body).Blocks {
+	for _, b := range m.CurrentMod.GetResourceWithMetadataRemain().(*hclsyntax.Body).Blocks {
 		if b.Type == schema.BlockTypeRequire {
 			return b
 		}
 	}
 	return nil
 
-}
-
-// TODO: transition period
-// AddPipeline stores this resource as a variable to be added to the eval context. It alse
-func (m *ModParseContext) AddPipeline(pipelineHcl *modconfig.Pipeline) hcl.Diagnostics {
-
-	// Split and get the last part for pipeline name
-	// pipelineFullName := pipelineHcl.Name()
-	// parts := strings.Split(pipelineFullName, ".")
-	// pipelineNameOnly := parts[len(parts)-1]
-
-	// m.PipelineHcls[pipelineNameOnly] = pipelineHcl
-	pCty, err := pipelineHcl.CtyValue()
-	if err != nil {
-		return hcl.Diagnostics{&hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  fmt.Sprintf("failed to convert pipeline '%s' to its cty value", pipelineHcl.Name()),
-			Detail:   err.Error(),
-			Subject:  pipelineHcl.GetDeclRange(),
-		}}
-	}
-
-	diags := m.addReferenceValue(pipelineHcl, pCty)
-	if diags.HasErrors() {
-		return diags
-	}
-
-	// remove this resource from unparsed blocks
-	delete(m.UnresolvedBlocks, pipelineHcl.Name())
-
-	m.buildEvalContext()
-	return nil
-}
-
-func (m *ModParseContext) AddTrigger(trigger *modconfig.Trigger) hcl.Diagnostics {
-
-	// Split and get the last part for pipeline name
-	parts := strings.Split(trigger.Name(), ".")
-	triggerNameOnly := parts[len(parts)-1]
-
-	// we don't add the trigger in the reference values unlike pipeline, but this seems to work?
-	m.TriggerHcls[triggerNameOnly] = trigger
-
-	// remove this resource from unparsed blocks
-	delete(m.UnresolvedBlocks, trigger.Name())
-
-	m.buildEvalContext()
-	return nil
 }
 
 // LoadVariablesOnly returns whether we are ONLY loading variables
@@ -838,16 +874,53 @@ func (m *ModParseContext) LoadVariablesOnly() bool {
 	return ok
 }
 
-func (m *ModParseContext) SetBlockTypes(blockTypes ...string) {
-	m.blockTypes = make(map[string]struct{}, len(blockTypes))
-	for _, t := range blockTypes {
-		m.blockTypes[t] = struct{}{}
+// SetIncludeLateBindingResources sets whether connections be included in the eval context
+// and rebuilds the eval context
+func (m *ModParseContext) SetIncludeLateBindingResources(include bool) {
+	// this is only relevant if we support late binding resources
+	if !m.supportLateBinding {
+		return
 	}
+	m.includeLateBindingResourcesInEvalContext = include
+	m.RebuildEvalContext()
 }
 
-func (m *ModParseContext) SetBlockTypeExclusions(blockTypes ...string) {
-	m.blockTypeExclusions = make(map[string]struct{}, len(blockTypes))
-	for _, t := range blockTypes {
-		m.blockTypeExclusions[t] = struct{}{}
+func (m *ModParseContext) addLateBindingVariablesToReferenceValues(targetMap ReferenceTypeValueMap, varNames map[string]cty.Value) {
+	if !m.supportLateBinding {
+		return
 	}
+	// do we already have a map for late binding variables?
+	if targetMap[constants.LateBindingVarsKey] == nil {
+		targetMap[constants.LateBindingVarsKey] = map[string]cty.Value{}
+	}
+
+	maps.Copy(targetMap[constants.LateBindingVarsKey], varNames)
+}
+
+func (m *ModParseContext) buildConnectionValueMap() error {
+	connectionMap := map[string]cty.Value{}
+	for _, conn := range m.PipelingConnections {
+		connType := conn.GetConnectionType()
+		shortName := conn.GetShortName()
+		// get map for type
+
+		typeMapVal, ok := connectionMap[connType]
+		var typeMap map[string]cty.Value
+		if ok {
+			typeMap = typeMapVal.AsValueMap()
+		} else {
+			typeMap = map[string]cty.Value{}
+		}
+
+		// add the connection
+		ctyVal, err := conn.CtyValue()
+		if err != nil {
+			return err
+		}
+		typeMap[shortName] = ctyVal
+		connectionMap[connType] = cty.ObjectVal(typeMap)
+	}
+
+	m.connectionValueMap = connectionMap
+	return nil
 }

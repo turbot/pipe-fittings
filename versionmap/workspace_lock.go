@@ -1,19 +1,21 @@
 package versionmap
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
 	filehelpers "github.com/turbot/go-kit/files"
-	"github.com/turbot/pipe-fittings/app_specific"
-	"github.com/turbot/pipe-fittings/error_helpers"
-	"github.com/turbot/pipe-fittings/filepaths"
-	"github.com/turbot/pipe-fittings/modconfig"
+	"github.com/turbot/pipe-fittings/v2/app_specific"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/filepaths"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
+	"github.com/turbot/pipe-fittings/v2/permitted_paths"
+	"github.com/turbot/pipe-fittings/v2/utils"
 )
 
 const WorkspaceLockStructVersion = 20240429
@@ -59,6 +61,12 @@ func LoadWorkspaceLock(workspacePath string) (*WorkspaceLock, error) {
 			return nil, err
 		}
 	}
+	// the lock file is read from disk and may have been edited or come from someone else:
+	// refuse any entry which would place a dependency outside the mods folder
+	if err := validateInstallCache(installCache, filepaths.WorkspaceModPath(workspacePath)); err != nil {
+		slog.Debug("invalid lock file", "lockPath", lockPath, "error", err)
+		return nil, fmt.Errorf("invalid lock file '%s': %w", lockPath, err)
+	}
 	res := &WorkspaceLock{
 		WorkspacePath:       workspacePath,
 		ModInstallationPath: filepaths.WorkspaceModPath(workspacePath),
@@ -75,6 +83,28 @@ func LoadWorkspaceLock(workspacePath string) (*WorkspaceLock, error) {
 	res.setMissing()
 
 	return res, nil
+}
+
+// validateInstallCache checks that every (non file path) dependency in the lock sits inside the mods folder, and,
+// with <APP>_PERMITTED_ROOT_PATHS set, that every local file path dependency is inside the permitted folders
+func validateInstallCache(installCache InstalledDependencyVersionsMap, modsPath string) error {
+	for parent, deps := range installCache {
+		for name, dep := range deps {
+			if dep == nil || dep.ResolvedVersionConstraint == nil {
+				continue
+			}
+			if dep.FilePath != "" {
+				if _, err := permitted_paths.Check(dep.FilePath); err != nil {
+					return fmt.Errorf("local dependency '%s' of '%s': %w", name, parent, err)
+				}
+				continue
+			}
+			if _, err := filepaths.ResolveInside(modsPath, dep.DependencyPath()); err != nil {
+				return fmt.Errorf("dependency '%s' of '%s' would be installed outside the mods folder: %w", name, parent, err)
+			}
+		}
+	}
+	return nil
 }
 
 // getInstalledMods returns a map installed mods, and the versions installed for each
@@ -210,7 +240,15 @@ func (l *WorkspaceLock) Save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepaths.WorkspaceLockPath(l.WorkspacePath), content, 0644) //nolint:gosec // TODO: check file permission
+	lockPath := filepaths.WorkspaceLockPath(l.WorkspacePath)
+	// leave the file alone when it already holds these bytes: a write that changes nothing
+	// still moves the modified time, which a running server reads as 'the mods changed'.
+	// A missing or unreadable file is written as usual
+	if existing, err := os.ReadFile(lockPath); err == nil && bytes.Equal(existing, content) {
+		return nil
+	}
+	// replaced by rename, so a reader never sees half a file; the file keeps its permissions
+	return utils.WriteFileAtomic(lockPath, content, 0644)
 }
 
 // Delete deletes the lock file
@@ -380,7 +418,16 @@ func (l *WorkspaceLock) FindInstalledDependency(modDependency *ResolvedVersionCo
 	if modDependency.FilePath != "" {
 		dependencyFilepath = modDependency.FilePath
 	} else {
-		dependencyFilepath = path.Join(l.ModInstallationPath, modDependency.DependencyPath())
+		var err error
+		dependencyFilepath, err = filepaths.ResolveInside(l.ModInstallationPath, modDependency.DependencyPath())
+		if err != nil {
+			return "", fmt.Errorf("dependency mod '%s' would be outside the mods folder: %w", modDependency.DependencyPath(), err)
+		}
+	}
+	// the folder is named by the lock file, so with <APP>_PERMITTED_ROOT_PATHS set it must lie inside the
+	// permitted folders, symlinks followed
+	if _, err := permitted_paths.Check(dependencyFilepath); err != nil {
+		return "", fmt.Errorf("dependency mod '%s': %w", modDependency.DependencyPath(), err)
 	}
 
 	if filehelpers.DirectoryExists(dependencyFilepath) {

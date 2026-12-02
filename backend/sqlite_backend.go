@@ -3,14 +3,15 @@ package backend
 import (
 	"context"
 	"database/sql"
-	"github.com/turbot/pipe-fittings/constants"
 	"strings"
 
-	"github.com/turbot/steampipe-plugin-sdk/v5/sperr"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/permitted_paths"
+	"github.com/turbot/pipe-fittings/v2/sperr"
 )
 
 const (
-	sqliteConnectionStringPrefix = "sqlite:"
+	SqliteConnectionStringPrefix = "sqlite://"
 )
 
 type SqliteBackend struct {
@@ -18,18 +19,26 @@ type SqliteBackend struct {
 	rowReader        RowReader
 }
 
-func NewSqliteBackend(connString string) *SqliteBackend {
+func NewSqliteBackend(connString string) (*SqliteBackend, error) {
 	connString = strings.TrimSpace(connString) // remove any leading or trailing whitespace
-	connString = strings.TrimPrefix(connString, sqliteConnectionStringPrefix)
+	connString = strings.TrimPrefix(connString, SqliteConnectionStringPrefix)
 	return &SqliteBackend{
 		connectionString: connString,
 		rowReader:        newSqliteRowReader(),
-	}
+	}, nil
 }
 
 // Connect implements Backend.
-func (b *SqliteBackend) Connect(_ context.Context, options ...ConnectOption) (*sql.DB, error) {
-	config := NewConnectConfig(options)
+func (b *SqliteBackend) Connect(ctx context.Context, options ...BackendOption) (*sql.DB, error) {
+	config := NewBackendConfig(options)
+	if permitted_paths.Enabled() {
+		// open so that SQL cannot attach a file outside the permitted folders
+		return connectSqlitePermitted(ctx, b.connectionString, func(db *sql.DB) {
+			db.SetConnMaxIdleTime(config.MaxConnIdleTime)
+			db.SetConnMaxLifetime(config.MaxConnLifeTime)
+			db.SetMaxOpenConns(config.MaxOpenConns)
+		})
+	}
 	db, err := sql.Open("sqlite3", b.connectionString)
 	if err != nil {
 		return nil, sperr.WrapWithMessage(err, "could not connect to sqlite backend")

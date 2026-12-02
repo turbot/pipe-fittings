@@ -1,8 +1,8 @@
 package modconfig
 
 import (
-	"github.com/turbot/pipe-fittings/hclhelpers"
-	"github.com/turbot/pipe-fittings/utils"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/utils"
 )
 
 // ModVariableMap is a struct containing maps of variable definitions
@@ -29,7 +29,7 @@ func NewModVariableMap(mod *Mod) (*ModVariableMap, error) {
 	}
 
 	// add variables into map, modifying the key to be the variable short name
-	for name, variable := range mod.ResourceMaps.Variables {
+	for name, variable := range mod.GetModResources().GetVariables() {
 		if variable.Mod.ShortName != mod.ShortName {
 			continue
 		}
@@ -41,7 +41,7 @@ func NewModVariableMap(mod *Mod) (*ModVariableMap, error) {
 	}
 
 	// now traverse all dependency mods
-	for _, depMod := range mod.ResourceMaps.Mods {
+	for _, depMod := range mod.GetModResources().GetMods() {
 		// todo for some reason the mod appears in its own resource maps?
 		if depMod.Name() != mod.Name() {
 			depMap, err := NewModVariableMap(depMod)

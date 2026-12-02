@@ -2,25 +2,29 @@ package parse
 
 import (
 	"fmt"
-	"github.com/turbot/pipe-fittings/hclhelpers"
 	"log/slog"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/turbot/pipe-fittings/constants"
-	"github.com/turbot/pipe-fittings/modconfig"
+	"github.com/turbot/pipe-fittings/v2/funcs"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
 	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/exp/maps"
 )
 
-func DecodeConnection(block *hcl.Block) (*modconfig.Connection, hcl.Diagnostics) {
+func DecodeConnection(block *hcl.Block) (*modconfig.SteampipeConnection, hcl.Diagnostics) {
 	connectionContent, rest, diags := block.Body.PartialContent(ConnectionBlockSchema)
 	if diags.HasErrors() {
 		return nil, diags
 	}
-
+	configPath := block.DefRange.Filename
+	evalCtx := &hcl.EvalContext{
+		Variables: make(map[string]cty.Value),
+		Functions: funcs.ContextFunctions(configPath),
+	}
 	connection := modconfig.NewConnection(block)
 
 	// decode the plugin property
@@ -32,7 +36,7 @@ func DecodeConnection(block *hcl.Block) (*modconfig.Connection, hcl.Diagnostics)
 
 	if connectionContent.Attributes["type"] != nil {
 		var connectionType string
-		diags = gohcl.DecodeExpression(connectionContent.Attributes["type"].Expr, nil, &connectionType)
+		diags = gohcl.DecodeExpression(connectionContent.Attributes["type"].Expr, evalCtx, &connectionType)
 		if diags.HasErrors() {
 			return nil, diags
 		}
@@ -40,7 +44,7 @@ func DecodeConnection(block *hcl.Block) (*modconfig.Connection, hcl.Diagnostics)
 	}
 	if connectionContent.Attributes["import_schema"] != nil {
 		var importSchema string
-		diags = gohcl.DecodeExpression(connectionContent.Attributes["import_schema"].Expr, nil, &importSchema)
+		diags = gohcl.DecodeExpression(connectionContent.Attributes["import_schema"].Expr, evalCtx, &importSchema)
 		if diags.HasErrors() {
 			return nil, diags
 		}
@@ -48,7 +52,7 @@ func DecodeConnection(block *hcl.Block) (*modconfig.Connection, hcl.Diagnostics)
 	}
 	if connectionContent.Attributes["connections"] != nil {
 		var connections []string
-		diags = gohcl.DecodeExpression(connectionContent.Attributes["connections"].Expr, nil, &connections)
+		diags = gohcl.DecodeExpression(connectionContent.Attributes["connections"].Expr, evalCtx, &connections)
 		if diags.HasErrors() {
 			return nil, diags
 		}
@@ -57,56 +61,25 @@ func DecodeConnection(block *hcl.Block) (*modconfig.Connection, hcl.Diagnostics)
 
 	// check for nested options
 	for _, connectionBlock := range connectionContent.Blocks {
-		switch connectionBlock.Type {
-		case "options":
-			// if we already found settings, fail
-			opts, moreDiags := DecodeOptions(connectionBlock, modconfig.SteampipeOptionsBlockMapping)
-			if moreDiags.HasErrors() {
-				diags = append(diags, moreDiags...)
-				break
-			}
-			moreDiags = connection.SetOptions(opts, connectionBlock)
-			if moreDiags.HasErrors() {
-				diags = append(diags, moreDiags...)
-			}
+		diags = append(diags, &hcl.Diagnostic{
+			Severity: hcl.DiagError,
+			Summary:  fmt.Sprintf("connections do not support '%s' blocks", block.Type),
+			Subject:  hclhelpers.BlockRangePointer(connectionBlock),
+		})
+	}
 
-			// TODO: remove in 0.22 [https://github.com/turbot/steampipe/issues/3251]
-			if connection.Options != nil {
-				diags = append(diags, &hcl.Diagnostic{
-					Severity: hcl.DiagWarning,
-					Summary:  fmt.Sprintf("%s in %s have been deprecated and will be removed in subsequent versions of steampipe", constants.Bold("'connection' options"), constants.Bold("'connection' blocks")),
-					Subject:  hclhelpers.BlockRangePointer(connectionBlock),
-				})
-			}
-
-		default:
-			// this can never happen
+	if hclBody, ok := rest.(*hclsyntax.Body); ok {
+		for _, b := range hclBody.Blocks {
 			diags = append(diags, &hcl.Diagnostic{
 				Severity: hcl.DiagError,
-				Summary:  fmt.Sprintf("connections do not support '%s' blocks", block.Type),
-				Subject:  hclhelpers.BlockRangePointer(connectionBlock),
+				Summary:  fmt.Sprintf("connections do not support '%s' blocks", b.Type),
+				Subject:  hclhelpers.HclSyntaxBlockRangePointer(b),
 			})
 		}
 	}
 
-	// tactical - update when support for options blocks is removed
-	// this needs updating to use a single block check
-	// at present we do not support blocks for plugin specific connection config
-	// so any blocks present in 'rest' are an error
-	if hclBody, ok := rest.(*hclsyntax.Body); ok {
-		for _, b := range hclBody.Blocks {
-			if b.Type != "options" {
-				diags = append(diags, &hcl.Diagnostic{
-					Severity: hcl.DiagError,
-					Summary:  fmt.Sprintf("connections do not support '%s' blocks", b.Type),
-					Subject:  hclhelpers.HclSyntaxBlockRangePointer(b),
-				})
-			}
-		}
-	}
-
 	// convert the remaining config to a hcl string to pass to the plugin
-	config, moreDiags := hclhelpers.HclBodyToHclString(rest, connectionContent)
+	config, moreDiags := hclhelpers.HclBodyToHclString(rest, connectionContent, evalCtx)
 	if moreDiags.HasErrors() {
 		diags = append(diags, moreDiags...)
 	} else {
@@ -116,13 +89,13 @@ func DecodeConnection(block *hcl.Block) (*modconfig.Connection, hcl.Diagnostics)
 	return connection, diags
 }
 
-func decodeConnectionPluginProperty(connectionContent *hcl.BodyContent, connection *modconfig.Connection) hcl.Diagnostics {
+func decodeConnectionPluginProperty(connectionContent *hcl.BodyContent, connection *modconfig.SteampipeConnection) hcl.Diagnostics {
 	var pluginName string
 	evalCtx := &hcl.EvalContext{Variables: make(map[string]cty.Value)}
 
 	diags := gohcl.DecodeExpression(connectionContent.Attributes["plugin"].Expr, evalCtx, &pluginName)
-	res := newDecodeResult()
-	res.handleDecodeDiags(diags)
+	res := NewDecodeResult()
+	res.HandleDecodeDiags(diags)
 	if res.Diags.HasErrors() {
 		return res.Diags
 	}

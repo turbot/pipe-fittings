@@ -4,18 +4,18 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/turbot/pipe-fittings/error_helpers"
-	"github.com/turbot/pipe-fittings/modconfig"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
 )
 
 var EventCount int64 = 0
 
 func (w *Workspace) handleFileWatcherEvent(ctx context.Context) {
 	slog.Debug("handleFileWatcherEvent")
-	prevResourceMaps, resourceMaps, errAndWarnings := w.reloadResourceMaps(ctx)
+	prevModResources, modResources, errAndWarnings := w.ReloadModResources(ctx)
 
 	if errAndWarnings.GetError() != nil {
-		slog.Debug("handleFileWatcherEvent reloadResourceMaps returned error - call PublishDashboardEvent")
+		slog.Debug("handleFileWatcherEvent reloadModResources returned error - call PublishDashboardEvent")
 		// call error hook
 		if w.OnFileWatcherError != nil {
 			w.OnFileWatcherError(ctx, errAndWarnings.Error)
@@ -26,7 +26,7 @@ func (w *Workspace) handleFileWatcherEvent(ctx context.Context) {
 		return
 	}
 	// if resources have changed, update introspection tables
-	if !prevResourceMaps.Equals(resourceMaps) {
+	if !prevModResources.Equals(modResources) {
 		if w.onFileWatcherEventMessages != nil {
 			w.onFileWatcherEventMessages()
 		}
@@ -34,43 +34,39 @@ func (w *Workspace) handleFileWatcherEvent(ctx context.Context) {
 
 	// call hook
 	if w.OnFileWatcherEvent != nil {
-		w.OnFileWatcherEvent(ctx, resourceMaps, prevResourceMaps)
+		w.OnFileWatcherEvent(ctx, modResources, prevModResources)
 	}
 }
 
-func (w *Workspace) ReloadResourceMaps(ctx context.Context) (*modconfig.ResourceMaps, *modconfig.ResourceMaps, error_helpers.ErrorAndWarnings) {
-	return w.reloadResourceMaps(ctx)
-}
-
-func (w *Workspace) reloadResourceMaps(ctx context.Context) (*modconfig.ResourceMaps, *modconfig.ResourceMaps, error_helpers.ErrorAndWarnings) {
-	w.loadLock.Lock()
-	defer w.loadLock.Unlock()
+func (w *Workspace) ReloadModResources(ctx context.Context) (modconfig.ModResources, modconfig.ModResources, error_helpers.ErrorAndWarnings) {
+	w.LoadLock()
+	defer w.LoadUnlock()
 
 	// get the pre-load resource maps
-	// NOTE: do not call GetResourceMaps - we DO NOT want to lock loadLock
-	prevResourceMaps := w.Mod.ResourceMaps
-	// if there is an outstanding watcher error, set prevResourceMaps to empty to force refresh
-	if w.watcherError != nil {
-		prevResourceMaps = modconfig.NewResourceMaps(w.Mod)
+	// NOTE: do not call GetModResources - we DO NOT want to lock LoadLock
+	prevModResources := w.Mod.GetModResources()
+	// if there is an outstanding watcher error, set prevModResources to empty to force refresh
+	if w.WatcherError != nil {
+		prevModResources = modconfig.NewModResources(w.Mod)
 	}
 
 	// now reload the workspace
-	errAndWarnings := w.loadWorkspaceMod(ctx)
+	errAndWarnings := w.LoadWorkspaceMod(ctx)
 	if errAndWarnings.GetError() != nil {
 		// check the existing watcher error - if we are already in an error state, do not show error
-		if w.watcherError == nil {
-			w.fileWatcherErrorHandler(ctx, error_helpers.PrefixError(errAndWarnings.GetError(), "failed to reload workspace"))
+		if w.WatcherError == nil {
+			w.FileWatcherErrorHandler(ctx, error_helpers.PrefixError(errAndWarnings.GetError(), "failed to reload workspace"))
 		}
 		// now set watcher error to new error
-		w.watcherError = errAndWarnings.GetError()
+		w.WatcherError = errAndWarnings.GetError()
 		return nil, nil, errAndWarnings
 	}
 	// clear watcher error
-	w.watcherError = nil
+	w.WatcherError = nil
 
 	// reload the resource maps
-	resourceMaps := w.Mod.ResourceMaps
+	modResources := w.Mod.GetModResources()
 
-	return prevResourceMaps, resourceMaps, errAndWarnings
+	return prevModResources, modResources, errAndWarnings
 
 }

@@ -8,43 +8,42 @@ import (
 	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/turbot/go-kit/helpers"
-	"github.com/turbot/pipe-fittings/hclhelpers"
-	"github.com/turbot/pipe-fittings/modconfig"
-	"github.com/turbot/pipe-fittings/schema"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
 )
 
-func decodeHclBody(body hcl.Body, evalCtx *hcl.EvalContext, resourceProvider modconfig.ResourceMapsProvider, resource modconfig.HclResource) (diags hcl.Diagnostics) {
+func DecodeHclBody(body hcl.Body, evalCtx *hcl.EvalContext, resourceProvider modconfig.ResourceProvider, resource modconfig.HclResource) (diags hcl.Diagnostics) {
 	defer func() {
 		if r := recover(); r != nil {
 			diags = append(diags, &hcl.Diagnostic{
 				Severity: hcl.DiagError,
-				Summary:  "unexpected error in decodeHclBody",
+				Summary:  "unexpected error in DecodeHclBody",
 				Detail:   helpers.ToError(r).Error()})
 		}
 	}()
 
-	nestedStructs, moreDiags := getNestedStructValsRecursive(resource)
+	nestedStructs, moreDiags := GetNestedStructValsRecursive(resource)
 	diags = append(diags, moreDiags...)
 	// get the schema for this resource
 	schema := getResourceSchema(resource, nestedStructs)
 	// handle invalid block types
-	moreDiags = validateHcl(resource.BlockType(), body.(*hclsyntax.Body), schema)
+	moreDiags = validateHcl(resource.GetBlockType(), body.(*hclsyntax.Body), schema)
 	diags = append(diags, moreDiags...)
 
-	moreDiags = decodeHclBodyIntoStruct(body, evalCtx, resourceProvider, resource)
+	moreDiags = DecodeHclBodyIntoStruct(body, evalCtx, resourceProvider, resource)
 	diags = append(diags, moreDiags...)
 
 	for _, nestedStruct := range nestedStructs {
-		moreDiags := decodeHclBodyIntoStruct(body, evalCtx, resourceProvider, nestedStruct)
+		moreDiags := DecodeHclBodyIntoStruct(body, evalCtx, resourceProvider, nestedStruct)
 		diags = append(diags, moreDiags...)
 	}
 
 	return diags
 }
 
-func decodeHclBodyIntoStruct(body hcl.Body, evalCtx *hcl.EvalContext, resourceProvider modconfig.ResourceMapsProvider, resource any) hcl.Diagnostics {
+func DecodeHclBodyIntoStruct(body hcl.Body, evalCtx *hcl.EvalContext, resourceProvider modconfig.ResourceProvider, resource any) hcl.Diagnostics {
 	var diags hcl.Diagnostics
-	// call decodeHclBodyIntoStruct to do actual decode
+	// call DecodeHclBodyIntoStruct to do actual decode
 	moreDiags := gohcl.DecodeBody(body, evalCtx, resource)
 	diags = append(diags, moreDiags...)
 
@@ -55,99 +54,7 @@ func decodeHclBodyIntoStruct(body hcl.Body, evalCtx *hcl.EvalContext, resourcePr
 	return diags
 }
 
-// build the hcl schema for this resource
-func getResourceSchema(resource modconfig.HclResource, nestedStructs []any) *hcl.BodySchema {
-	t := reflect.TypeOf(helpers.DereferencePointer(resource))
-	typeName := t.Name()
-
-	if cachedSchema, ok := resourceSchemaCache[typeName]; ok {
-		return cachedSchema
-	}
-	var res = &hcl.BodySchema{}
-
-	// ensure we cache before returning
-	defer func() {
-		resourceSchemaCache[typeName] = res
-	}()
-
-	var schemas []*hcl.BodySchema
-
-	// build schema for top level object
-	schemas = append(schemas, getSchemaForStruct(t))
-
-	// now get schemas for any nested structs (using cache)
-	for _, nestedStruct := range nestedStructs {
-		t := reflect.TypeOf(helpers.DereferencePointer(nestedStruct))
-		typeName := t.Name()
-
-		// is this cached?
-		nestedStructSchema, schemaCached := resourceSchemaCache[typeName]
-		if !schemaCached {
-			nestedStructSchema = getSchemaForStruct(t)
-			resourceSchemaCache[typeName] = nestedStructSchema
-		}
-
-		// add to our list of schemas
-		schemas = append(schemas, nestedStructSchema)
-	}
-
-	// TODO handle duplicates and required/optional
-	// now merge the schemas
-	for _, s := range schemas {
-		res.Blocks = append(res.Blocks, s.Blocks...)
-		res.Attributes = append(res.Attributes, s.Attributes...)
-	}
-
-	// special cases for manually parsed attributes and blocks
-	switch resource.BlockType() {
-	case schema.BlockTypeMod:
-		res.Blocks = append(res.Blocks, hcl.BlockHeaderSchema{Type: schema.BlockTypeRequire})
-	case schema.BlockTypeDashboard, schema.BlockTypeContainer:
-		res.Blocks = append(res.Blocks,
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeDashboard},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeCard},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeChart},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeContainer},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeFlow},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeGraph},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeHierarchy},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeImage},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeInput},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeTable},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeText},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeWith},
-		)
-	case schema.BlockTypeQuery:
-		// remove `Query` from attributes
-		var querySchema = &hcl.BodySchema{}
-		for _, a := range res.Attributes {
-			if a.Name != schema.AttributeTypeQuery {
-				querySchema.Attributes = append(querySchema.Attributes, a)
-			}
-		}
-		res = querySchema
-	}
-
-	if _, ok := resource.(modconfig.QueryProvider); ok {
-		res.Blocks = append(res.Blocks, hcl.BlockHeaderSchema{Type: schema.BlockTypeParam})
-		// if this is NOT query, add args
-		if resource.BlockType() != schema.BlockTypeQuery {
-			res.Attributes = append(res.Attributes, hcl.AttributeSchema{Name: schema.AttributeTypeArgs})
-		}
-	}
-	if _, ok := resource.(modconfig.NodeAndEdgeProvider); ok {
-		res.Blocks = append(res.Blocks,
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeCategory},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeNode},
-			hcl.BlockHeaderSchema{Type: schema.BlockTypeEdge})
-	}
-	if _, ok := resource.(modconfig.WithProvider); ok {
-		res.Blocks = append(res.Blocks, hcl.BlockHeaderSchema{Type: schema.BlockTypeWith})
-	}
-	return res
-}
-
-func getSchemaForStruct(t reflect.Type) *hcl.BodySchema {
+func GetSchemaForStruct(t reflect.Type) *hcl.BodySchema {
 	var schema = &hcl.BodySchema{}
 	// get all hcl tags
 	for i := 0; i < t.NumField(); i++ {
@@ -172,7 +79,7 @@ func getSchemaForStruct(t reflect.Type) *hcl.BodySchema {
 // (which has the issue that when deserializing from cty we do not receive all base struct values)
 // instead resolve the reference by parsing the resource name and finding the resource in the ResourceMap
 // and use this resource to set the target property
-func resolveReferences(body hcl.Body, resourceMapsProvider modconfig.ResourceMapsProvider, val any) (diags hcl.Diagnostics) {
+func resolveReferences(body hcl.Body, modResourcesProvider modconfig.ResourceProvider, val any) (diags hcl.Diagnostics) {
 	defer func() {
 		if r := recover(); r != nil {
 			if r := recover(); r != nil {
@@ -202,22 +109,35 @@ func resolveReferences(body hcl.Body, resourceMapsProvider modconfig.ResourceMap
 		if hclAttribute == "" {
 			continue
 		}
-		if fieldVal.Type().Kind() == reflect.Pointer && !fieldVal.IsNil() {
-			fieldVal = fieldVal.Elem()
+
+		// Determine if this field should have reference resolution
+		// For pointer fields, check if the pointed-to type implements HclResource
+		fieldType := fieldVal.Type()
+		isPointerToHclResource := false
+
+		if fieldType.Kind() == reflect.Pointer {
+			elemType := fieldType.Elem()
+			if elemType.Kind() == reflect.Struct {
+				// Check if the pointer type implements HclResource
+				ptrType := reflect.PointerTo(elemType)
+				isPointerToHclResource = ptrType.Implements(reflect.TypeOf((*modconfig.HclResource)(nil)).Elem())
+			}
+		} else if fieldType.Kind() == reflect.Struct {
+			// Non-pointer struct - check the address type
+			ptrType := reflect.PointerTo(fieldType)
+			isPointerToHclResource = ptrType.Implements(reflect.TypeOf((*modconfig.HclResource)(nil)).Elem())
 		}
-		if fieldVal.Kind() == reflect.Struct {
-			v := fieldVal.Addr().Interface()
-			if _, ok := v.(modconfig.HclResource); ok {
-				if hclVal, ok := attributes[hclAttribute]; ok {
-					if scopeTraversal, ok := hclVal.Expr.(*hclsyntax.ScopeTraversalExpr); ok {
-						path := hclhelpers.TraversalAsString(scopeTraversal.Traversal)
-						if parsedName, err := modconfig.ParseResourceName(path); err == nil {
-							if r, ok := resourceMapsProvider.GetResource(parsedName); ok {
-								f := rv.FieldByName(field.Name)
-								if f.IsValid() && f.CanSet() {
-									targetVal := reflect.ValueOf(r)
-									f.Set(targetVal)
-								}
+
+		if isPointerToHclResource {
+			if hclVal, ok := attributes[hclAttribute]; ok {
+				if scopeTraversal, ok := hclVal.Expr.(*hclsyntax.ScopeTraversalExpr); ok {
+					path := hclhelpers.TraversalAsString(scopeTraversal.Traversal)
+					if parsedName, err := modconfig.ParseResourceName(path); err == nil {
+						if r, ok := modResourcesProvider.GetResource(parsedName); ok {
+							f := rv.FieldByName(field.Name)
+							if f.IsValid() && f.CanSet() {
+								targetVal := reflect.ValueOf(r)
+								f.Set(targetVal)
 							}
 						}
 					}
@@ -252,12 +172,12 @@ func getHclAttributeTag(field reflect.StructField) string {
 	}
 }
 
-func getNestedStructValsRecursive(val any) ([]any, hcl.Diagnostics) {
-	nested, diags := getNestedStructVals(val)
+func GetNestedStructValsRecursive(val any) ([]any, hcl.Diagnostics) {
+	nested, diags := GetNestedStructVals(val)
 	res := nested
 
 	for _, n := range nested {
-		nestedVals, moreDiags := getNestedStructValsRecursive(n)
+		nestedVals, moreDiags := GetNestedStructValsRecursive(n)
 		diags = append(diags, moreDiags...)
 		res = append(res, nestedVals...)
 	}
@@ -266,7 +186,7 @@ func getNestedStructValsRecursive(val any) ([]any, hcl.Diagnostics) {
 }
 
 // GetNestedStructVals return a slice of any nested structs within val
-func getNestedStructVals(val any) (_ []any, diags hcl.Diagnostics) {
+func GetNestedStructVals(val any) (_ []any, diags hcl.Diagnostics) {
 	defer func() {
 		if r := recover(); r != nil {
 			if r := recover(); r != nil {
