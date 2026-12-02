@@ -2,6 +2,17 @@
 
 Shared Pipes Component
 
+## [2.11.0] - 2026-12-02
+
+### Bug fixes
+
+- A `mod install` or `mod update` that changes nothing leaves `.mod.cache.json` untouched, so a running `powerpipe server` does not reload. (#843)
+- Two `mod install` or `mod uninstall` commands run at once on the same mod location now keep every mod: the second waits for the first and says so. `mod.pp` and `.mod.cache.json` are replaced in one step, so an interrupted write leaves the old file whole. (#844)
+
+### Requirements
+
+- pipe-fittings now requires terraform-components v0.1.0 instead of the pseudo-version v0.0.0-20231213122222-1f3526cab7a7. Both name the same commit, so no code changes. (#849)
+
 ## v2.10.0 [2026-11-24]
 
 * Add `<APP>_PERMITTED_ROOT_PATHS`, for example `POWERPIPE_PERMITTED_ROOT_PATHS`: a comma-separated list of absolute folders, in the same format as Steampipe's `STEAMPIPE_SDK_PERMITTED_ROOT_PATHS`. When it is set, pipe-fittings keeps these inside the folders: the HCL file functions; the DuckDB and SQLite files, Postgres file options and MySQL `allowAllFiles` in a database value, `.ppc` connection or workspace profile, and a profile's `mod_location` and `snapshot_location`; mod SQL in DuckDB (locked `allowed_directories`, with external access and extension loading off) and SQLite (`ATTACH`); symlinks in mod repos; and `require` and lock-file paths. `duckdbinit://` values, options on DuckDB and SQLite values, and Postgres service files are refused from mods, and so are Tailpipe connections. A relative entry stops the app at start. An app's own file reads must check the setting themselves. When it is unset, nothing changes. ([#837](https://github.com/turbot/pipe-fittings/pull/837), [#840](https://github.com/turbot/pipe-fittings/pull/840), [#841](https://github.com/turbot/pipe-fittings/pull/841))
