@@ -36,3 +36,25 @@ jobs:
 
       - name: Run tests
         run: make test
+
+  # The `ci` check: Shipyard's release record runs this workflow by hand on a release PR into `main`, and `main`'s rule
+  # is to require `ci`. It needs every job above, so adding, renaming or splitting a job never changes the rule.
+  ci:
+    name: ci
+    needs: [golangci]
+    # Always runs, so a failed or cancelled job needed above fails it instead of leaving it skipped.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check every job this gates
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          # A job skipped on purpose is fine; anything but success or skipped fails.
+          bad=$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"')
+          if [ -n "$bad" ]; then
+            echo "::error title=ci::A job this gates did not pass"
+            echo "$bad"
+            exit 1
+          fi
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
