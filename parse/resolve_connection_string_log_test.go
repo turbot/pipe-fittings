@@ -11,6 +11,7 @@ import (
 	"github.com/turbot/pipe-fittings/v2/app_specific_connection"
 	"github.com/turbot/pipe-fittings/v2/connection"
 	"github.com/turbot/pipe-fittings/v2/schema"
+	"github.com/turbot/pipe-fittings/v2/utils"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -36,9 +37,9 @@ func TestResolveConnectionStringRefusedConnectionLogsNoCredentials(t *testing.T)
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	conn := connection.NewAwsConnection("default", hcl.Range{}).(*connection.AwsConnection)
-	conn.AccessKey = strPtr(accessKey)
-	conn.SecretKey = strPtr(secretKey)
-	conn.SessionToken = strPtr(sessionToken)
+	conn.AccessKey = utils.ToPointer(accessKey)
+	conn.SecretKey = utils.ToPointer(secretKey)
+	conn.SessionToken = utils.ToPointer(sessionToken)
 	connValue, err := conn.CtyValue()
 	if err != nil {
 		t.Fatal(err)
@@ -86,5 +87,3 @@ func TestResolveConnectionStringRefusedConnectionLogsNoCredentials(t *testing.T)
 		}
 	}
 }
-
-func strPtr(s string) *string { return &s }
