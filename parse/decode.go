@@ -136,8 +136,8 @@ func ResolveConnectionString(content *hcl.BodyContent, evalCtx *hcl.EvalContext)
 		csp, ok = c.(connection.ConnectionStringProvider)
 		if !ok {
 			// the connection type must support connection strings
-
-			slog.Warn("connection does not support connection string", "db", c)
+			// log only the name and type: the connection value holds its credentials
+			slog.Warn("connection does not support connection string", "connection", c.Name(), "type", c.GetConnectionType())
 			return nil, searchPath, searchPathPrefix, hcl.Diagnostics{
 				&hcl.Diagnostic{
 					Severity: hcl.DiagError,
