@@ -1,6 +1,7 @@
 package steampipeconfig
 
 import (
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -18,7 +19,9 @@ func IsPipesWorkspaceConnectionString(csp connection.ConnectionStringProvider) b
 	connectionString, err := csp.GetConnectionString()
 	if err != nil {
 		// unexpected - we do not expect errors from non dynamic connection strings
-		slog.Warn("unexpected error getting connection string from non-dynamic provider", "type", csp, "error", err)
+		// log only the types: the provider value and the error text may contain the connection string,
+		// and with it a password
+		slog.Warn("unexpected error getting connection string from non-dynamic provider", "type", fmt.Sprintf("%T", csp), "error_type", fmt.Sprintf("%T", err))
 		return false
 	}
 
