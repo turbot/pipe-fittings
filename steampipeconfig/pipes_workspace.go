@@ -19,9 +19,9 @@ func IsPipesWorkspaceConnectionString(csp connection.ConnectionStringProvider) b
 	connectionString, err := csp.GetConnectionString()
 	if err != nil {
 		// unexpected - we do not expect errors from non dynamic connection strings
-		// log only the types: the provider value and the error text may contain the connection string,
-		// and with it a password
-		slog.Warn("unexpected error getting connection string from non-dynamic provider", "type", fmt.Sprintf("%T", csp), "error_type", fmt.Sprintf("%T", err))
+		// log only the provider's type: its value and the error may contain the connection string, and with
+		// it a password. A caller that uses the provider reads the connection string again and reports the error
+		slog.Warn("unexpected error getting connection string from non-dynamic provider", "type", fmt.Sprintf("%T", csp))
 		return false
 	}
 
