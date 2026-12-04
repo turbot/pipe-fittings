@@ -1,18 +1,22 @@
 package parse
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/hashicorp/hcl/v2"
-	"github.com/turbot/go-kit/helpers"
-	"github.com/turbot/pipe-fittings/modconfig"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
 )
 
-// struct to hold the result of a decoding operation
+// DecodeResult holds the result of a decoding operation - diags and resource dependencies
 type DecodeResult struct {
 	Diags   hcl.Diagnostics
 	Depends map[string]*modconfig.ResourceDependency
 }
 
-func newDecodeResult() *DecodeResult {
+func NewDecodeResult() *DecodeResult {
 	return &DecodeResult{Depends: make(map[string]*modconfig.ResourceDependency)}
 }
 
@@ -31,28 +35,41 @@ func (p *DecodeResult) Success() bool {
 	return !p.Diags.HasErrors() && len(p.Depends) == 0
 }
 
-// if the diags contains dependency errors, add dependencies to the result
-// otherwise add diags to the result
-func (p *DecodeResult) handleDecodeDiags(diags hcl.Diagnostics) {
+// HandleDecodeDiags adds dependencies to the result if the diags contains dependency errors,
+// otherwise adds diags to the result
+func (p *DecodeResult) HandleDecodeDiags(diags hcl.Diagnostics) {
 	for _, diag := range diags {
-		if dependency := diagsToDependency(diag); dependency != nil {
+		if dependency := DiagsToDependency(diag); dependency != nil {
 			p.Depends[dependency.String()] = dependency
 		}
 	}
 	// only register errors if there are NOT any missing variables
 	if len(p.Depends) == 0 {
-		p.addDiags(diags)
+		p.AddDiags(diags)
 	}
 }
 
-// determine whether the diag is a dependency error, and if so, return a dependency object
-func diagsToDependency(diag *hcl.Diagnostic) *modconfig.ResourceDependency {
-	if helpers.StringSliceContains(missingVariableErrors, diag.Summary) {
+// DiagsToDependency determines whether the diag is a dependency error, and if so, return a dependency object
+func DiagsToDependency(diag *hcl.Diagnostic) *modconfig.ResourceDependency {
+	if slices.Contains(missingVariableErrors, diag.Summary) {
 		return &modconfig.ResourceDependency{Range: diag.Expression.Range(), Traversals: diag.Expression.Variables()}
 	}
 	return nil
 }
 
-func (p *DecodeResult) addDiags(diags hcl.Diagnostics) {
+func (p *DecodeResult) AddDiags(diags hcl.Diagnostics) {
 	p.Diags = append(p.Diags, diags...)
+}
+
+func (p *DecodeResult) VariableDependenciesToWarnings() []string {
+	var res []string
+	for _, dep := range p.Depends {
+		for _, t := range dep.Traversals {
+			traversalString := hclhelpers.TraversalAsString(t)
+			if strings.HasPrefix(traversalString, "var.") {
+				res = append(res, constants.MissingVariableWarning+traversalString)
+			}
+		}
+	}
+	return res
 }

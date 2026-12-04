@@ -6,9 +6,52 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/turbot/pipe-fittings/constants"
-	"github.com/turbot/pipe-fittings/utils"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/utils"
 )
+
+const (
+	localPluginFolder = "local"
+)
+
+// EnsurePluginDir returns the path to the plugins directory (creates if missing)
+func EnsurePluginDir() string {
+	return ensureInstallSubDir("plugins")
+}
+
+// EnsurePluginTempDir install the plugin all the files go under ~/.tailpipe/plugins/temp/<pid>/uuid folder
+func EnsurePluginTempDir() string {
+	return EnsurePidTempDir(ensureInstallSubDir("plugins/temp"))
+}
+
+// CleanupPluginTempDirs removes orphaned temporary directories from failed plugin installations
+func CleanupPluginTempDirs() {
+	pluginRootTempDir:= installSubDir("plugins/temp")
+	CleanupPidTempDirs(pluginRootTempDir)
+}
+
+func EnsurePluginInstallDir(pluginImageDisplayRef string) string {
+	installDir := PluginInstallDir(pluginImageDisplayRef)
+
+	if _, err := os.Stat(installDir); os.IsNotExist(err) {
+		err = os.MkdirAll(installDir, 0755)
+		error_helpers.FailOnErrorWithMessage(err, "could not create plugin install directory")
+	}
+
+	return installDir
+}
+
+func PluginInstallDir(pluginImageDisplayRef string) string {
+	osSafePath := filepath.FromSlash(pluginImageDisplayRef)
+
+	fullPath := filepath.Join(EnsurePluginDir(), osSafePath)
+	return fullPath
+}
+
+func PluginBinaryPath(pluginImageDisplayRef, pluginAlias string) string {
+	return filepath.Join(PluginInstallDir(pluginImageDisplayRef), PluginAliasToLongName(pluginAlias)+".plugin")
+}
 
 func GetPluginPath(pluginImageRef, pluginAlias string) (string, error) {
 	// the fully qualified name of the plugin is the relative path of the folder containing the plugin
@@ -22,14 +65,14 @@ func GetPluginPath(pluginImageRef, pluginAlias string) (string, error) {
 		if pluginFolder, err = FindPluginFolder(pluginImageRef); err != nil {
 			return "", err
 		} else if pluginFolder == "" {
-			return "", fmt.Errorf("no plugin installed matching %s", pluginAlias)
+			return "", fmt.Errorf("no plugin installed matching '%s'", pluginAlias)
 		}
 	}
 
 	// there should be just 1 file with extension pluginExtension (".plugin")
 	entries, err := os.ReadDir(pluginFolder)
 	if err != nil {
-		return "", fmt.Errorf("failed to load plugin %s: %v", pluginImageRef, err)
+		return "", fmt.Errorf("failed to load plugin '%s': %v", pluginImageRef, err)
 	}
 	var matches []string
 	for _, entry := range entries {
@@ -71,4 +114,9 @@ func FindPluginFolder(remoteSchema string) (string, error) {
 	}
 
 	return "", nil
+}
+
+// LocalPluginPath returns the path to locally installed plugins
+func LocalPluginPath() string {
+	return filepath.Join(EnsurePluginDir(), localPluginFolder)
 }

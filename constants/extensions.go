@@ -1,7 +1,9 @@
 package constants
 
 import (
-	"github.com/turbot/go-kit/helpers"
+	"slices"
+
+	"github.com/turbot/pipe-fittings/v2/app_specific"
 )
 
 // Original Steampipe values
@@ -20,6 +22,10 @@ const (
 
 var YamlExtensions = []string{".yml", ".yaml"}
 
+func ConnectionConfigExtension() []string {
+	return append(YamlExtensions, app_specific.ConfigExtension, JsonExtension)
+}
+
 func IsYamlExtension(ext string) bool {
-	return helpers.StringSliceContains(YamlExtensions, ext)
+	return slices.Contains(YamlExtensions, ext)
 }

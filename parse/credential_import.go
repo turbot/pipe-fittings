@@ -8,8 +8,8 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/turbot/pipe-fittings/credential"
-	"github.com/turbot/pipe-fittings/funcs"
+	"github.com/turbot/pipe-fittings/v2/credential"
+	"github.com/turbot/pipe-fittings/v2/funcs"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -52,7 +52,7 @@ func DecodeCredentialImport(configPath string, block *hcl.Block) (*credential.Cr
 		Variables: make(map[string]cty.Value),
 	}
 
-	diags = decodeHclBody(body, evalCtx, nil, credentialImport)
+	diags = DecodeHclBody(body, evalCtx, nil, credentialImport)
 	if len(diags) > 0 {
 		return nil, diags
 	}

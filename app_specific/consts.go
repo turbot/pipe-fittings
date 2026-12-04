@@ -2,6 +2,7 @@ package app_specific
 
 import (
 	"github.com/Masterminds/semver/v3"
+	"github.com/zclconf/go-cty/cty"
 	"path/filepath"
 )
 
@@ -19,7 +20,7 @@ var LegacyDefaultVarsFileName string
 
 // TODO KAI  we need to provide a default (for now) as the flowpipe test code does not (always)
 // call SetAppSpecificConstants so this may be empty we need a proper solution to this
-var ModFileNameDeprecated string = "mod.sp"
+var ModFileNameDeprecated = "mod.sp"
 
 func ModFileNames() []string {
 	var res []string
@@ -58,10 +59,6 @@ var ModDataExtensions []string
 var VariablesExtensions []string
 var AutoVariablesExtensions []string
 
-// args
-
-var DefaultDatabase string
-
 // env vars
 
 // EnvAppPrefix is the prefix for all app specific environment variables (e.g. ("STEAMPIPE_")
@@ -73,3 +70,22 @@ var EnvInputVarPrefix string
 // Update check
 var VersionCheckHost string
 var VersionCheckPath string
+
+var PluginHub string
+
+// OciInstaller
+var DefaultImageRepoActualURL string
+var DefaultImageRepoDisplayURL string
+
+// map of app specific custom cty types, keyed by the block name
+var CustomTypes map[string]cty.Type
+
+// return a slice of the type name of app specific custom types
+func CustomTypesNames() []string {
+	var res []string
+
+	for _, ty := range CustomTypes {
+		res = append(res, ty.EncapsulatedType().String())
+	}
+	return res
+}

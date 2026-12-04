@@ -6,7 +6,7 @@ import (
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-	"github.com/turbot/pipe-fittings/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
 )
 
 var requiredColor = color.New(color.Bold).SprintfFunc()
@@ -48,7 +48,7 @@ func hiddenOpt() FlagOption {
 
 func deprecatedOpt(replacement string) FlagOption {
 	return func(c *cobra.Command, name, _ string) {
-		c.Flag(name).Deprecated = fmt.Sprintf("please use %s", replacement)
+		c.Flag(name).Deprecated = fmt.Sprintf(" %s", replacement)
 	}
 }
 

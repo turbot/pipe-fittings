@@ -6,9 +6,9 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/turbot/pipe-fittings/hclhelpers"
-	"github.com/turbot/pipe-fittings/perr"
-	"github.com/turbot/pipe-fittings/schema"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/perr"
+	"github.com/turbot/pipe-fittings/v2/schema"
 )
 
 func PropertyPathFromExpression(expr hcl.Expression) (bool, *ParsedPropertyPath, error) {
@@ -34,7 +34,7 @@ dep_loop:
 			// TACTICAL
 			// handle the case where an arg value is given as a runtime dependency inside an array, for example
 			// arns = [input.arn]
-			// this is a common pattern where a runtime depdency gives a scalar value, but an array is needed for the arg
+			// this is a common pattern where a runtime depedency gives a scalar value, but an array is needed for the arg
 			// NOTE: this code only supports a SINGLE item in the array
 			if len(e.Exprs) != 1 {
 				return false, nil, fmt.Errorf("unsupported runtime dependency expression - only a single runtime dependency item may be wrapped in an array")
@@ -135,7 +135,7 @@ func ParseResourcePropertyPath(propertyPath string) (*ParsedPropertyPath, error)
 		res.ItemType = parts[1]
 		res.Name = parts[2]
 	default:
-		if parts[1] == "integration" || parts[1] == "trigger" || parts[1] == "credential" {
+		if parts[1] == "integration" || parts[1] == "trigger" || parts[1] == "credential" || parts[1] == "connection" {
 			res.Mod = parts[0]
 			res.ItemType = parts[1]
 			res.Name = parts[2] + "." + parts[3]

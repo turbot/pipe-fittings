@@ -2,11 +2,11 @@ package filepaths
 
 import (
 	"fmt"
-	"github.com/turbot/pipe-fittings/app_specific"
 	"os"
 	"path/filepath"
 
-	"github.com/turbot/pipe-fittings/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/app_specific"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
 )
 
 // Constants for Config
@@ -21,8 +21,6 @@ const (
 	legacyStateFileName          = "update-check.json"
 	availableVersionsFileName    = "available_versions.json"
 	legacyNotificationsFileName  = "notifications.json"
-
-	PipesComponentInternal = "internal"
 )
 
 func ensureInstallSubDir(dirName string) string {
@@ -43,19 +41,24 @@ func installSubDir(dirName string) string {
 	return filepath.Join(app_specific.InstallDir, dirName)
 }
 
-// EnsureTemplateDir returns the path to the templates directory (creates if missing)
-func EnsureTemplateDir() string {
+// EnsureControlTemplateDir returns the path to the templates directory (creates if missing)
+func EnsureControlTemplateDir() string {
 	return ensureInstallSubDir(filepath.Join("check", "templates"))
 }
 
-// EnsurePluginDir returns the path to the plugins directory (creates if missing)
-func EnsurePluginDir() string {
-	return ensureInstallSubDir("plugins")
+// EnsureDetectionTemplateDir returns the path to the detection templates directory (creates if missing)
+func EnsureDetectionTemplateDir() string {
+	return ensureInstallSubDir(filepath.Join("check", "detection_templates"))
 }
 
 // EnsureConfigDir returns the path to the config directory (creates if missing)
 func EnsureConfigDir() string {
 	return ensureInstallSubDir("config")
+}
+
+// GetInternalDir returns the path to the internal directory
+func GetInternalDir() string {
+	return installSubDir("internal")
 }
 
 // EnsureInternalDir returns the path to the internal directory (creates if missing)
@@ -141,4 +144,14 @@ func DashboardServiceStateFilePath() string {
 
 func StateFileName() string {
 	return stateFileName
+}
+
+// GetDataDir returns the path to the data directory
+func GetDataDir() string {
+	return installSubDir("data")
+}
+
+// EnsureDataDir returns the path to the data directory (creates if missing)
+func EnsureDataDir() string {
+	return ensureInstallSubDir("data")
 }

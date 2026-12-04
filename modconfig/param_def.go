@@ -6,8 +6,8 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	typehelpers "github.com/turbot/go-kit/types"
-	"github.com/turbot/pipe-fittings/hclhelpers"
-	"github.com/turbot/pipe-fittings/printers"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/printers"
 )
 
 type ParamDef struct {
@@ -41,7 +41,7 @@ func (p *ParamDef) Equals(other *ParamDef) bool {
 		typehelpers.SafeString(p.Default) == typehelpers.SafeString(other.Default)
 }
 
-// SetDefault sets the default as a atring points, marshalling to json is the underlying value is NOT a string
+// SetDefault sets the default as a string points, marshalling to json is the underlying value is NOT a string
 func (p *ParamDef) SetDefault(value interface{}) error {
 	strVal, ok := value.(string)
 	if ok {

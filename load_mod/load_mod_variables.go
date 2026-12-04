@@ -2,28 +2,31 @@ package load_mod
 
 import (
 	"context"
+	"sort"
+
 	"github.com/spf13/viper"
-	"github.com/turbot/pipe-fittings/constants"
-	"github.com/turbot/pipe-fittings/error_helpers"
-	"github.com/turbot/pipe-fittings/inputvars"
-	"github.com/turbot/pipe-fittings/modconfig"
-	"github.com/turbot/pipe-fittings/parse"
-	"github.com/turbot/pipe-fittings/steampipeconfig"
-	"github.com/turbot/pipe-fittings/utils"
-	"github.com/turbot/pipe-fittings/versionmap"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/inputvars"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
+	"github.com/turbot/pipe-fittings/v2/parse"
+	"github.com/turbot/pipe-fittings/v2/steampipeconfig"
+	"github.com/turbot/pipe-fittings/v2/utils"
+	"github.com/turbot/pipe-fittings/v2/versionmap"
 	"github.com/turbot/terraform-components/terraform"
 	"github.com/turbot/terraform-components/tfdiags"
 	"golang.org/x/exp/maps"
-	"sort"
 )
 
-func LoadVariableDefinitions(ctx context.Context, variablePath string, parseCtx *parse.ModParseContext) (*modconfig.ModVariableMap, error) {
-	mod, errAndWarnings := LoadMod(ctx, variablePath, parseCtx)
-	if errAndWarnings.GetError() != nil {
-		return nil, errAndWarnings.GetError()
+func LoadVariableDefinitions(ctx context.Context, variablePath string, parseCtx *parse.ModParseContext) (*modconfig.ModVariableMap, error_helpers.ErrorAndWarnings) {
+	mod, ew := LoadMod(ctx, variablePath, parseCtx)
+	if ew.GetError() != nil {
+		return nil, ew
 	}
 
-	return modconfig.NewModVariableMap(mod)
+	m, err := modconfig.NewModVariableMap(mod)
+	ew.Error = err
+	return m, ew
 
 }
 
@@ -32,7 +35,10 @@ func GetVariableValues(parseCtx *parse.ModParseContext, variableMap *modconfig.M
 	inputValues, errorsAndWarnings := getInputVariables(parseCtx, variableMap, validate)
 	if errorsAndWarnings.Error == nil {
 		// now update the variables map with the input values
-		inputvars.SetVariableValues(inputValues, variableMap)
+		err := inputvars.SetVariableValues(inputValues, variableMap)
+		if err != nil {
+			errorsAndWarnings.Error = err
+		}
 	}
 
 	return variableMap, errorsAndWarnings
@@ -65,7 +71,7 @@ func getInputVariables(parseCtx *parse.ModParseContext, variableMap *modconfig.M
 
 	// parse the input values (only parse values for public variables)
 	// NOTE: pass in variable values set in mod require block to ensure validation passes
-	parsedValues, diags := inputvars.ParseVariableValues(inputValuesUnparsed, depModArgs, variableMap, validate)
+	parsedValues, diags := inputvars.ParseVariableValues(parseCtx.EvalCtx, inputValuesUnparsed, depModArgs, variableMap, validate)
 
 	if validate {
 		moreDiags := inputvars.CheckInputVariables(variableMap.PublicVariables, parsedValues)

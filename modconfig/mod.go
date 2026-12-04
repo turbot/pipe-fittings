@@ -2,6 +2,9 @@ package modconfig
 
 import (
 	"fmt"
+
+	"golang.org/x/exp/maps"
+
 	"os"
 	"path/filepath"
 
@@ -9,9 +12,14 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	typehelpers "github.com/turbot/go-kit/types"
-	"github.com/turbot/pipe-fittings/app_specific"
-	"github.com/turbot/pipe-fittings/hclhelpers"
-	"github.com/turbot/pipe-fittings/schema"
+	"github.com/turbot/pipe-fittings/v2/app_specific"
+	"github.com/turbot/pipe-fittings/v2/app_specific_connection"
+	"github.com/turbot/pipe-fittings/v2/connection"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/cty_helpers"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/plugin"
+	"github.com/turbot/pipe-fittings/v2/schema"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -55,7 +63,7 @@ type Mod struct {
 	ModPath string `json:"-"`
 
 	// convenient aggregation of all resources
-	ResourceMaps *ResourceMaps `json:"-"`
+	Resources ModResources `json:"-"`
 
 	// the filepath of the mod.sp/mod.fp/mod.pp file (will be empty for default mod)
 	modFilePath string
@@ -70,14 +78,14 @@ func NewMod(shortName, modPath string, defRange hcl.Range) *Mod {
 				FullName:        name,
 				UnqualifiedName: name,
 				DeclRange:       defRange,
-				blockType:       schema.BlockTypeMod,
+				BlockType:       schema.BlockTypeMod,
 			},
 		},
 		ModPath: modPath,
 		Require: NewRequire(),
 	}
-	mod.ResourceMaps = NewResourceMaps(mod)
-
+	// call the app specific resource maps constructor to make an empty resource maps
+	mod.Resources = NewModResources(mod)
 	return mod
 }
 
@@ -124,7 +132,16 @@ func (m *Mod) Equals(other *Mod) bool {
 	}
 
 	// now check the child resources
-	return m.ResourceMaps.Equals(other.ResourceMaps)
+	return m.Resources.Equals(other.Resources)
+}
+
+func (m *Mod) CacheKey() string {
+	cacheKey := m.Name()
+	if m.Version != nil {
+		cacheKey += "." + m.Version.String()
+	}
+
+	return cacheKey
 }
 
 // CreateDefaultMod creates a default mod created for a workspace with no mod definition
@@ -149,7 +166,7 @@ func (m *Mod) GetPaths() []NodePath {
 func (m *Mod) SetPaths() {}
 
 // OnDecoded implements HclResource
-func (m *Mod) OnDecoded(block *hcl.Block, _ ResourceMapsProvider) hcl.Diagnostics {
+func (m *Mod) OnDecoded(block *hcl.Block, _ ModResourcesProvider) hcl.Diagnostics {
 	// handle legacy requires block
 	if m.LegacyRequire != nil && !m.LegacyRequire.Empty() {
 		// ensure that both 'require' and 'requires' were not set
@@ -175,28 +192,25 @@ func (m *Mod) OnDecoded(block *hcl.Block, _ ResourceMapsProvider) hcl.Diagnostic
 
 // AddReference implements ResourceWithMetadata (overridden from ResourceWithMetadataImpl)
 func (m *Mod) AddReference(ref *ResourceReference) {
-	m.ResourceMaps.References[ref.Name()] = ref
+	m.Resources.AddReference(ref)
 }
 
 // GetReferences implements ResourceWithMetadata (overridden from ResourceWithMetadataImpl)
 func (m *Mod) GetReferences() []*ResourceReference {
-	var res = make([]*ResourceReference, len(m.ResourceMaps.References))
-	// convert from map to array
-	idx := 0
-	for _, ref := range m.ResourceMaps.References {
-		res[idx] = ref
-		idx++
-	}
-	return res
+	return maps.Values(m.Resources.GetReferences())
 }
 
-// GetResourceMaps implements ResourceMapsProvider
-func (m *Mod) GetResourceMaps() *ResourceMaps {
-	return m.ResourceMaps
+// GetModResources implements ModResourcesProvider
+func (m *Mod) GetModResources() ModResources {
+	return m.Resources
+}
+
+func (m *Mod) SetModResources(modResources ModResources) {
+	m.Resources = modResources
 }
 
 func (m *Mod) GetResource(parsedName *ParsedResourceName) (resource HclResource, found bool) {
-	return m.ResourceMaps.GetResource(parsedName)
+	return m.Resources.GetResource(parsedName)
 }
 
 func (m *Mod) AddModDependencies(modVersions map[string]*ModVersionConstraint) {
@@ -301,15 +315,18 @@ func (m *Mod) GetModDependency(modName string) *ModVersionConstraint {
 }
 
 func (m *Mod) WalkResources(resourceFunc func(item HclResource) (bool, error)) error {
-	return m.ResourceMaps.WalkResources(resourceFunc)
+	return m.Resources.WalkResources(resourceFunc)
 }
 
 func (m *Mod) SetFilePath(modFilePath string) {
 	m.modFilePath = modFilePath
 }
+func (m *Mod) GetFilePath() string {
+	return m.modFilePath
+}
 
 // ValidateRequirements validates that the current steampipe CLI and the installed plugins is compatible with the mod
-func (m *Mod) ValidateRequirements(pluginVersionMap *PluginVersionMap) []error {
+func (m *Mod) ValidateRequirements(pluginVersionMap *plugin.PluginVersionMap) []error {
 	var validationErrors []error
 	if err := m.validateAppVersion(); err != nil {
 		validationErrors = append(validationErrors, err)
@@ -333,7 +350,7 @@ func (m *Mod) validateAppVersion() error {
 	return m.Require.validateAppVersion(m.Name())
 }
 
-func (m *Mod) validatePluginVersions(availablePlugins PluginVersionMap) []error {
+func (m *Mod) validatePluginVersions(availablePlugins plugin.PluginVersionMap) []error {
 	if m.Require == nil {
 		return nil
 	}
@@ -343,7 +360,7 @@ func (m *Mod) validatePluginVersions(availablePlugins PluginVersionMap) []error 
 
 // CtyValue implements CtyValueProvider
 func (m *Mod) CtyValue() (cty.Value, error) {
-	return GetCtyValue(m)
+	return cty_helpers.GetCtyValue(m)
 }
 
 // GetInstallCacheKey returns the key used to find this mod in a workspace lock InstallCache
@@ -356,8 +373,8 @@ func (m *Mod) GetInstallCacheKey() string {
 	return m.ShortName
 }
 
-// SetDependencyConfig sets DependencyPath, DependencyName and Version
-func (m *Mod) SetDependencyConfig(dependencyPath string) error {
+// SetDependencyConfigFromPath sets DependencyPath, DependencyName and Version
+func (m *Mod) SetDependencyConfigFromPath(dependencyPath string) error {
 	// parse the dependency path to get the dependency name and version
 	dependencyName, dependencyVersion, err := ParseModDependencyPath(dependencyPath)
 	if err != nil {
@@ -367,6 +384,12 @@ func (m *Mod) SetDependencyConfig(dependencyPath string) error {
 	m.DependencyName = dependencyName
 	m.Version = dependencyVersion
 	return nil
+}
+
+func (m *Mod) SetDependencyConfig(dependencyVersion *DependencyVersion, dependencyPath *string, dependencyName string) {
+	m.DependencyPath = dependencyPath
+	m.DependencyName = dependencyName
+	m.Version = dependencyVersion
 }
 
 // RequireHasUnresolvedArgs returns whether the mod has any mod requirements which have unresolved args
@@ -384,4 +407,42 @@ func (m *Mod) RequireHasUnresolvedArgs() bool {
 		}
 	}
 	return false
+}
+
+// GetConnectionDependsOn determines whether the mod depends on a connection
+// if so the Database field will be a ConnectionDependency struct
+func (m *Mod) GetConnectionDependsOn() ([]string, error) {
+	if m.Database != nil {
+		if csp, ok := (m.Database).(connection.ConnectionDependency); ok {
+			cs, err := csp.GetConnectionString()
+			if err != nil {
+				return nil, err
+			}
+			return []string{cs}, nil
+		}
+	}
+	return nil, nil
+}
+
+func (m *Mod) GetDefaultConnectionString(evalContext *hcl.EvalContext) (connection.ConnectionStringProvider, error) {
+	if m.Database != nil {
+
+		if cd, ok := (m.Database).(connection.ConnectionDependency); ok {
+			connectionString, err := cd.GetConnectionString()
+			if err != nil {
+				return nil, err
+			}
+			return app_specific_connection.ConnectionStringFromConnectionName(evalContext, connectionString)
+		}
+
+		return m.Database, nil
+	}
+	// if no database is set on mod, use the default steampipe connection
+	return connection.NewConnectionString(constants.DefaultSteampipeConnectionString), nil
+}
+
+// ClearRemain clears the Remain field to free HCL AST memory after parsing
+func (m *Mod) ClearRemain() {
+	m.Remain = nil
+	m.ModTreeItemImpl.ClearRemain()
 }

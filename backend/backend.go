@@ -6,8 +6,9 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/turbot/pipe-fittings/queryresult"
-	"github.com/turbot/steampipe-plugin-sdk/v5/sperr"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/queryresult"
+	"github.com/turbot/pipe-fittings/v2/sperr"
 )
 
 var ErrUnknownBackend = errors.New("unknown backend")
@@ -17,21 +18,41 @@ type RowReader interface {
 }
 
 type Backend interface {
-	Connect(context.Context, ...ConnectOption) (*sql.DB, error)
+	Connect(context.Context, ...BackendOption) (*sql.DB, error)
 	RowReader() RowReader
 	ConnectionString() string
 	Name() string
 }
+
 type SearchPathProvider interface {
 	OriginalSearchPath() []string
 	RequiredSearchPath() []string
 	ResolvedSearchPath() []string
 }
 
-func FromConnectionString(ctx context.Context, str string) (Backend, error) {
+// NameFromConnectionString returns the name of the backend from the connection string
+// NOTE: this function is does not create the backend so cannot check if a postgres the backend is a steampipe backend
+func NameFromConnectionString(ctx context.Context, cs string) (string, error) {
 	switch {
-	case IsPostgresConnectionString(str):
-		pgBackend, err := NewPostgresBackend(ctx, str)
+	case IsPostgresConnectionString(cs):
+		// NOTE: this _may be_ a steampipe backend but this function does not check as we want it to be inexpensive
+		return constants.PostgresBackendName, nil
+	case IsMySqlConnectionString(cs):
+		return constants.MySQLBackendName, nil
+	case IsDuckDBConnectionString(cs):
+		return constants.DuckDBBackendName, nil
+	case IsSqliteConnectionString(cs):
+		return constants.SQLiteBackendName, nil
+	default:
+		return "", sperr.WrapWithMessage(ErrUnknownBackend, "could not evaluate backend: '%s'", cs)
+	}
+}
+
+// FromConnectionString creates a backend from a connection string
+func FromConnectionString(ctx context.Context, cs string) (Backend, error) {
+	switch {
+	case IsPostgresConnectionString(cs):
+		pgBackend, err := NewPostgresBackend(ctx, cs)
 		if err != nil {
 			return nil, err
 		}
@@ -41,15 +62,16 @@ func FromConnectionString(ctx context.Context, str string) (Backend, error) {
 		}
 		return pgBackend, nil
 
-	case IsMySqlConnectionString(str):
-		return NewMySQLBackend(str), nil
-	case IsDuckDBConnectionString(str):
-		return NewDuckDBBackend(str), nil
-	case IsSqliteConnectionString(str):
-		return NewSqliteBackend(str), nil
+	case IsMySqlConnectionString(cs):
+		return NewMySQLBackend(cs)
+	case IsDuckDBConnectionString(cs):
+		return NewDuckDBBackend(cs)
+	case IsDuckDBInitConnectionString(cs):
+		return NewDuckDBInitBackend(cs)
+	case IsSqliteConnectionString(cs):
+		return NewSqliteBackend(cs)
 	default:
-
-		return nil, sperr.WrapWithMessage(ErrUnknownBackend, "could not evaluate backend: %s", str)
+		return nil, sperr.WrapWithMessage(ErrUnknownBackend, "could not evaluate backend: '%s'", cs)
 	}
 }
 
@@ -59,6 +81,7 @@ func HasBackend(str string) bool {
 		IsPostgresConnectionString(str),
 		IsMySqlConnectionString(str),
 		IsDuckDBConnectionString(str),
+		IsDuckDBInitConnectionString(str),
 		IsSqliteConnectionString(str):
 		return true
 	default:
@@ -107,13 +130,21 @@ func IsPostgresConnectionString(connString string) bool {
 // IsSqliteConnectionString returns true if the connection string is for sqlite
 // looks for the sqlite:// prefix
 func IsSqliteConnectionString(connString string) bool {
-	return strings.HasPrefix(connString, sqliteConnectionStringPrefix)
+	return strings.HasPrefix(connString, SqliteConnectionStringPrefix)
 }
 
 // IsDuckDBConnectionString returns true if the connection string is for duckdb
 // looks for the duckdb:// prefix
 func IsDuckDBConnectionString(connString string) bool {
-	return strings.HasPrefix(connString, duckDBConnectionStringPrefix)
+	return strings.HasPrefix(connString, DuckDBConnectionStringPrefix)
+}
+
+// IsDuckDBInitConnectionString returns true if the connection string is for duckdbinit, i.e. an init script for duckdb
+// looks for the duckdbinit:// prefix
+func IsDuckDBInitConnectionString(connString string) bool {
+	// this will be of form "/path/to/file/duckdb_init_xxxxxx.sql"
+
+	return strings.HasPrefix(connString, DuckDBInitConnectionStringPrefix)
 }
 
 // IsMySqlConnectionString returns true if the connection string is for mysql

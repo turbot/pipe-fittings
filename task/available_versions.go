@@ -2,14 +2,14 @@ package task
 
 import (
 	"fmt"
+	"os"
+
 	"github.com/Masterminds/semver/v3"
 	"github.com/fatih/color"
 	"github.com/olekukonko/tablewriter"
-	"github.com/turbot/pipe-fittings/app_specific"
-	"github.com/turbot/pipe-fittings/constants"
-	"os"
-	// "github.com/turbot/pipe-fittings/plugin"
-	"github.com/turbot/pipe-fittings/utils"
+	"github.com/turbot/pipe-fittings/v2/app_specific"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/utils"
 )
 
 type AvailableVersionCache struct {
@@ -30,12 +30,11 @@ func (av *AvailableVersionCache) asTable() (*tablewriter.Table, error) {
 		return nil, nil
 	}
 
-	table := tablewriter.NewWriter(os.Stdout)
-	table.SetHeader([]string{})                // no headers please
-	table.SetAlignment(tablewriter.ALIGN_LEFT) // we align to the left
-	table.SetAutoWrapText(false)               // let's not wrap the text
-	table.SetBorder(true)                      // there needs to be a border to provide the dialog feel
-	table.AppendBulk(notificationTable)        // Add Bulk Data
+	table := utils.NewASCIITable(os.Stderr) // notifications are written to stderr to avoid interfering with stdout
+	// no headers; rows are left-aligned and, with no width limit set, never wrap (the v1 defaults)
+	if err := table.Bulk(notificationTable); err != nil {
+		return nil, err
+	}
 
 	return table, nil
 }

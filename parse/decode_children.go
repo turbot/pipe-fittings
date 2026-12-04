@@ -2,14 +2,15 @@ package parse
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/turbot/go-kit/helpers"
-	"github.com/turbot/pipe-fittings/hclhelpers"
-	"github.com/turbot/pipe-fittings/modconfig"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
 )
 
-func resolveChildrenFromNames(childNames []string, block *hcl.Block, supportedChildren []string, parseCtx *ModParseContext) ([]modconfig.ModTreeItem, hcl.Diagnostics) {
+func ResolveChildrenFromNames(childNames []string, block *hcl.Block, supportedChildren []string, parseCtx *ModParseContext) ([]modconfig.ModTreeItem, hcl.Diagnostics) {
+	// TODO #validate validate all children are same type (i.e. we do not support detections and controls in same tree) https://github.com/turbot/pipe-fittings/v2/issues/612
 	var diags hcl.Diagnostics
 	diags = checkForDuplicateChildren(childNames, block)
 	if diags.HasErrors() {
@@ -21,7 +22,7 @@ func resolveChildrenFromNames(childNames []string, block *hcl.Block, supportedCh
 
 	for i, childName := range childNames {
 		parsedName, err := modconfig.ParseResourceName(childName)
-		if err != nil || !helpers.StringSliceContains(supportedChildren, parsedName.ItemType) {
+		if err != nil || !slices.Contains(supportedChildren, parsedName.ItemType) {
 			diags = append(diags, childErrorDiagnostic(childName, block))
 			continue
 		}
@@ -86,7 +87,7 @@ func childErrorDiagnostic(childName string, block *hcl.Block) *hcl.Diagnostic {
 	}
 }
 
-func getChildNameStringsFromModTreeItem(children []modconfig.ModTreeItem) []string {
+func GetChildNameStringsFromModTreeItem(children []modconfig.ModTreeItem) []string {
 	res := make([]string, len(children))
 	for i, n := range children {
 		res[i] = n.Name()

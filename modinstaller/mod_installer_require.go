@@ -7,7 +7,8 @@ import (
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/turbot/go-kit/helpers"
-	"github.com/turbot/pipe-fittings/modconfig"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
+	"github.com/turbot/pipe-fittings/v2/utils"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -54,13 +55,14 @@ func (i *ModInstaller) updateModFile() error {
 	// strip blank lines
 	modData := []byte(helpers.TrimBlankLines(string(contents.Bytes())))
 
-	return os.WriteFile(i.workspaceMod.FilePath(), modData, 0644) //nolint:gosec // TODO: check file permission
+	// replaced by rename, so a reader never sees half a file, and the file keeps its permissions (and a symlink stays a link)
+	return utils.WriteFileAtomic(i.workspaceMod.GetFilePath(), modData, 0644)
 }
 
 // loads the contents of the mod.sp file and wraps it with a thin wrapper
 // to assist in byte sequence manipulation
 func (i *ModInstaller) loadModFileBytes() (*ByteSequence, error) {
-	modFileBytes, err := os.ReadFile(i.workspaceMod.FilePath())
+	modFileBytes, err := os.ReadFile(i.workspaceMod.GetFilePath())
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +102,7 @@ func (i *ModInstaller) buildChangeSetForRequireCreate(oldRequire *modconfig.Requ
 	// we don't have a require block at all
 	// let's create one to append to
 	body = f.Body().AppendNewBlock("require", nil).Body()
-	insertOffset = i.workspaceMod.DeclRange.End.Byte - 1
+	insertOffset = i.workspaceMod.GetDeclRange().End.Byte - 1
 
 	for _, mvc := range newRequire.Mods {
 		newBlock := i.createNewModRequireBlock(mvc)

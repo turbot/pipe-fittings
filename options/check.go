@@ -5,10 +5,10 @@ import (
 	"strings"
 
 	"github.com/turbot/go-kit/helpers"
-	"github.com/turbot/pipe-fittings/constants"
+	"github.com/turbot/pipe-fittings/v2/constants"
 )
 
-// General
+// Check options are deprecated and removed. They are kept here for compatibility with old configurations.
 type Check struct {
 	Output    *string `hcl:"output" cty:"check_output"`
 	Separator *string `hcl:"separator" cty:"check_separator"`
@@ -58,11 +58,8 @@ func (t *Check) ConfigMap() map[string]interface{} {
 // Merge :: merge other options over the the top of this options object
 // i.e. if a property is set in otherOptions, it takes precedence
 func (t *Check) Merge(otherOptions Options) {
-	if _, ok := otherOptions.(*Query); !ok {
-		return
-	}
 	switch o := otherOptions.(type) {
-	case *Query:
+	case *Check:
 		if o.Output != nil {
 			t.Output = o.Output
 		}

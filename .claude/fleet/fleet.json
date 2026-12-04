@@ -1,0 +1,37 @@
+{
+  "platforms": ["darwin", "linux"],
+  "tools": ["go"],
+  "secrets": {},
+  "releasePr": {
+    "workflow": "shipyard-release.yml",
+    "base": "main",
+    "via": "router"
+  },
+  "releasePrep": { "via": "router" },
+  "merge": {
+    "personPaths": [
+      ".github/**",
+      ".claude/**",
+      "CLAUDE.md",
+      ".epics/*/epic.md",
+      ".epics/*/decisions.md",
+      ".epics/*/design/**",
+      "ociinstaller/**"
+    ]
+  },
+  "chores": {
+    "security-audit": {
+      "off": true
+    },
+    "secret-scan": {
+      "off": true
+    },
+    "dependencies": {
+      "when": "tue week 1",
+      "mergeByHand": true
+    },
+    "dependabot-cant-fix": {
+      "off": true
+    }
+  }
+}

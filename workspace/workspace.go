@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,21 +13,19 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/hashicorp/hcl/v2"
-	"github.com/spf13/viper"
 	filehelpers "github.com/turbot/go-kit/files"
 	"github.com/turbot/go-kit/filewatcher"
-	"github.com/turbot/pipe-fittings/app_specific"
-	"github.com/turbot/pipe-fittings/constants"
-	"github.com/turbot/pipe-fittings/credential"
-	"github.com/turbot/pipe-fittings/error_helpers"
-	"github.com/turbot/pipe-fittings/load_mod"
-	"github.com/turbot/pipe-fittings/modconfig"
-	"github.com/turbot/pipe-fittings/modinstaller"
-	"github.com/turbot/pipe-fittings/parse"
-	"github.com/turbot/pipe-fittings/schema"
-	"github.com/turbot/pipe-fittings/steampipeconfig"
-	"github.com/turbot/pipe-fittings/utils"
-	"github.com/turbot/pipe-fittings/versionmap"
+	"github.com/turbot/pipe-fittings/v2/app_specific"
+	"github.com/turbot/pipe-fittings/v2/connection"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/error_helpers"
+	"github.com/turbot/pipe-fittings/v2/load_mod"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
+	"github.com/turbot/pipe-fittings/v2/parse"
+	"github.com/turbot/pipe-fittings/v2/schema"
+	"github.com/turbot/pipe-fittings/v2/utils"
+	"github.com/turbot/pipe-fittings/v2/versionmap"
+	"github.com/zclconf/go-cty/cty"
 )
 
 type Workspace struct {
@@ -34,89 +33,38 @@ type Workspace struct {
 	ModInstallationPath string
 	Mod                 *modconfig.Mod
 
+	PipelingConnections map[string]connection.PipelingConnection
+
 	Mods map[string]*modconfig.Mod
 
 	// the input variables used in the parse
 	VariableValues map[string]string
 
-	// Credentials are something different, it's not part of the mod, it's not part of the workspace, it is at the same level
-	// with mod and workspace. However, it can be referenced by the mod, so it needs to be in the parse context
-	Credentials  map[string]credential.Credential
-	Integrations map[string]modconfig.Integration
-	Notifiers    map[string]modconfig.Notifier
+	// items from the global config which need to be added to the parse context as a value map
+	// Flowpipe uses this to populate notifiers
+	// it is a map of cty value maps - keyed by the typ ename (e.g. notifier)
+	configValueMaps map[string]map[string]cty.Value
 
-	CloudMetadata *steampipeconfig.CloudMetadata
-
-	// source snapshot paths
-	// if this is set, no other mod resources are loaded and
-	// the ResourceMaps returned by GetModResources will contain only the snapshots
-	SourceSnapshots []string
-
-	watcher     *filewatcher.FileWatcher
-	loadLock    sync.Mutex
-	exclusions  []string
+	watcher    *filewatcher.FileWatcher
+	loadLock   sync.Mutex
+	exclusions []string
 	modFilePath string
 
-	fileWatcherErrorHandler func(context.Context, error)
-	watcherError            error
+	FileWatcherErrorHandler func(context.Context, error)
+	WatcherError            error
 	// callback function called when there is a file watcher event
 	onFileWatcherEventMessages func()
 
 	// hooks
 	OnFileWatcherError  func(context.Context, error)
-	OnFileWatcherEvent  func(context.Context, *modconfig.ResourceMaps, *modconfig.ResourceMaps)
+	OnFileWatcherEvent  func(context.Context, modconfig.ModResources, modconfig.ModResources)
 	BlockTypeInclusions []string
-	validateVariables   bool
-}
+	ValidateVariables   bool
+	SupportLateBinding  bool
+	decoderOptions      []parse.DecoderOption
 
-// Load_ creates a Workspace and loads the workspace mod
-
-func Load(ctx context.Context, workspacePath string, opts ...LoadWorkspaceOption) (w *Workspace, ew error_helpers.ErrorAndWarnings) {
-	cfg := newLoadWorkspaceConfig()
-	for _, o := range opts {
-		o(cfg)
-	}
-
-	utils.LogTime("w.Load start")
-	defer utils.LogTime("w.Load end")
-
-	w, err := createShellWorkspace(workspacePath)
-	if err != nil {
-		return nil, error_helpers.NewErrorsAndWarning(err)
-	}
-
-	w.Credentials = cfg.credentials
-	w.Integrations = cfg.integrations
-	w.Notifiers = cfg.notifiers
-	w.BlockTypeInclusions = cfg.blockTypeInclusions
-	w.validateVariables = cfg.validateVariables
-
-	// if there is a mod file (or if we are loading resources even with no modfile), load them
-	if w.ModfileExists() || !cfg.skipResourceLoadIfNoModfile {
-		ew = w.loadWorkspaceMod(ctx)
-	}
-	return
-}
-
-func createShellWorkspace(workspacePath string) (*Workspace, error) {
-	// create shell workspace
-	w := &Workspace{
-		Path:              workspacePath,
-		VariableValues:    make(map[string]string),
-		validateVariables: true,
-		Mod:               modconfig.NewMod("local", workspacePath, hcl.Range{}),
-	}
-
-	// check whether the workspace contains a modfile
-	// this will determine whether we load files recursively, and create pseudo resources for sql files
-	w.setModfileExists()
-
-	// load the .steampipe ignore file
-	if err := w.loadExclusions(); err != nil {
-		return nil, err
-	}
-
-	return w, nil
+	// if set, only the resources these targets need are loaded
+	ResourceTargets []parse.ResourceTarget
 }
 
 func (w *Workspace) SetupWatcher(ctx context.Context, errorHandler func(context.Context, error)) error {
@@ -144,7 +92,7 @@ func (w *Workspace) SetupWatcher(ctx context.Context, errorHandler func(context.
 
 	// set the file watcher error handler, which will get called when there are parsing errors
 	// after a file watcher event
-	w.fileWatcherErrorHandler = errorHandler
+	w.FileWatcherErrorHandler = errorHandler
 
 	return nil
 }
@@ -165,49 +113,43 @@ func (w *Workspace) ModfileExists() bool {
 
 // check  whether the workspace contains a modfile
 // this will determine whether we load files recursively, and create pseudo resources for sql files
-func (w *Workspace) setModfileExists() {
+func (w *Workspace) SetModfileExists() {
 	modFile, err := FindModFilePath(w.Path)
 	modFileExists := !errors.Is(err, ErrorNoModDefinition)
 
 	if modFileExists {
 		w.modFilePath = modFile
-
-		// also set it in the viper config, so that it is available to whoever is using it
-		viper.Set(constants.ArgModLocation, filepath.Dir(modFile))
+		// Update the workspace path to the actual mod directory (not the original working directory).
+		// Note: We intentionally do NOT update viper here, as consumers should use w.Path directly
+		// after workspace load. The viper ArgModLocation value is only used to determine the starting
+		// path for workspace loading, not the resolved path. This avoids race conditions when multiple
+		// workspaces are loaded concurrently (e.g., in tests).
 		w.Path = filepath.Dir(modFile)
 		w.Mod.SetFilePath(modFile)
 	}
 }
 
-func (w *Workspace) loadWorkspaceMod(ctx context.Context) error_helpers.ErrorAndWarnings {
-	utils.LogTime("loadWorkspaceMod start")
-	defer utils.LogTime("loadWorkspaceMod end")
+func (w *Workspace) LoadWorkspaceMod(ctx context.Context) error_helpers.ErrorAndWarnings {
+	utils.LogTime("LoadWorkspaceMod start")
+	defer utils.LogTime("LoadWorkspaceMod end")
 
 	// check if your workspace path is home dir and if modfile exists - if yes then warn and ask user to continue or not
 	if err := HomeDirectoryModfileCheck(ctx, w.Path); err != nil {
 		return error_helpers.NewErrorsAndWarning(err)
 	}
 
-	// resolve values of all input variables
+	// resolve values of all input variables and add to parse context
 	// we WILL validate missing variables when loading
 	// NOTE: this does an initial mod load, loading only variable blocks
-
-	inputVariables, errorsAndWarnings := w.getInputVariables(ctx, w.validateVariables)
-	if errorsAndWarnings.Error != nil {
-		return errorsAndWarnings
+	inputVariables, ew := w.resolveVariableValues(ctx)
+	if ew.Error != nil {
+		return ew
 	}
-
-	// populate the parsed variable values
-	w.VariableValues, errorsAndWarnings.Error = inputVariables.GetPublicVariableValues()
-	if errorsAndWarnings.Error != nil {
-		return errorsAndWarnings
-	}
-
 	// build run context which we use to load the workspace
-	parseCtx, err := w.getParseContext(ctx)
+	parseCtx, err := w.GetParseContext(ctx)
 	if err != nil {
-		errorsAndWarnings.Error = err
-		return errorsAndWarnings
+		ew.Error = err
+		return ew
 	}
 
 	// add evaluated variables to the context
@@ -223,16 +165,14 @@ func (w *Workspace) loadWorkspaceMod(ctx context.Context) error_helpers.ErrorAnd
 	if len(w.BlockTypeInclusions) > 0 {
 		parseCtx.SetBlockTypes(w.BlockTypeInclusions...)
 	}
+	parseCtx.SetResourceTargets(w.ResourceTargets...)
+
 	// load the workspace mod
 	m, otherErrorAndWarning := load_mod.LoadMod(ctx, w.Path, parseCtx)
-	errorsAndWarnings.Merge(otherErrorAndWarning)
-	if errorsAndWarnings.Error != nil {
-		return errorsAndWarnings
+	ew.Merge(otherErrorAndWarning)
+	if ew.Error != nil {
+		return ew
 	}
-
-	// now set workspace properties
-	// populate the mod references map references
-	m.ResourceMaps.PopulateReferences()
 
 	// set the mod
 	w.Mod = m
@@ -241,27 +181,69 @@ func (w *Workspace) loadWorkspaceMod(ctx context.Context) error_helpers.ErrorAnd
 	// NOTE: add in the workspace mod to the dependency mods
 	w.Mods[w.Mod.Name()] = w.Mod
 
-	// verify all runtime dependencies can be resolved
-	errorsAndWarnings.Error = w.verifyResourceRuntimeDependencies()
-
-	return errorsAndWarnings
+	return ew
 }
 
-func (w *Workspace) getInputVariables(ctx context.Context, validateMissing bool) (*modconfig.ModVariableMap, error_helpers.ErrorAndWarnings) {
-	utils.LogTime("getInputVariables start")
-	defer utils.LogTime("getInputVariables end")
+// resolve values of all input variables
+// we may need to load the mod more than once to resolve all variable dependencies
+func (w *Workspace) resolveVariableValues(ctx context.Context) (*modconfig.ModVariableMap, error_helpers.ErrorAndWarnings) {
+	lastDependCount := -1
 
-	variablesParseCtx, ew := w.getVariablesParseContext(ctx)
-	if ew.Error != nil {
-		return nil, ew
+	var inputVariables *modconfig.ModVariableMap
+	var ew error_helpers.ErrorAndWarnings
+
+	for {
+		variablesParseCtx, ew := w.getVariablesParseContext(ctx, inputVariables)
+		if ew.Error != nil {
+			return nil, ew
+		}
+
+		utils.LogTime("getInputVariables start")
+
+		var otherEw error_helpers.ErrorAndWarnings
+		inputVariables, otherEw = w.getVariableValues(ctx, variablesParseCtx, w.ValidateVariables)
+		utils.LogTime("getInputVariables end")
+		ew.Merge(otherEw)
+		if ew.Error != nil {
+			slog.Error("Error loading input variables", "error", ew.Error)
+			return nil, ew
+		}
+
+		// populate the parsed variable values
+		w.VariableValues, ew.Error = inputVariables.GetPublicVariableValues()
+		if ew.Error != nil {
+			return nil, error_helpers.ErrorAndWarnings{}
+		}
+
+		// do we have any variable dependencies? If so there will be warnings
+		dependCount := getVariableDependencyCount(ew)
+		if dependCount == 0 {
+			break
+		}
+		if dependCount == lastDependCount {
+			slog.Warn("Failed to resolve all variable dependencies")
+			break
+		}
+
+		lastDependCount = dependCount
 	}
 
-	return w.getVariableValues(ctx, variablesParseCtx, validateMissing)
+	return inputVariables, ew
 }
 
-func (w *Workspace) getVariablesParseContext(ctx context.Context) (*parse.ModParseContext, error_helpers.ErrorAndWarnings) {
+func getVariableDependencyCount(ew error_helpers.ErrorAndWarnings) int {
+	count := 0
+	for _, w := range ew.Warnings {
+		if strings.Contains(w, constants.MissingVariableWarning) {
+			count++
+		}
+	}
+	return count
+}
+
+func (w *Workspace) getVariablesParseContext(ctx context.Context, inputVariable *modconfig.ModVariableMap) (*parse.ModParseContext, error_helpers.ErrorAndWarnings) {
 	// build a run context just to use to load variable definitions
-	variablesParseCtx, err := w.getParseContext(ctx)
+	variablesParseCtx, err := w.GetParseContext(ctx)
 	if err != nil {
 		return nil, error_helpers.NewErrorsAndWarning(err)
 	}
@@ -269,6 +251,12 @@ func (w *Workspace) getVariablesParseContext(ctx context.Context) (*parse.ModPar
 	variablesParseCtx.SetBlockTypes(schema.BlockTypeVariable)
 	// NOTE: exclude mod block as we have already loaded the mod definition
 	variablesParseCtx.SetBlockTypeExclusions(schema.BlockTypeMod)
+	// add the connections and notifiers to the eval context
+	variablesParseCtx.SetIncludeLateBindingResources(true)
+
+	if inputVariable != nil {
+		variablesParseCtx.AddInputVariableValues(inputVariable)
+	}
 	return variablesParseCtx, error_helpers.ErrorAndWarnings{}
 }
 
@@ -277,36 +265,39 @@ func (w *Workspace) getVariableValues(ctx context.Context, variablesParseCtx *pa
 	defer utils.LogTime("getInputVariables end")
 
 	// load variable definitions
-	variableMap, err := load_mod.LoadVariableDefinitions(ctx, w.Path, variablesParseCtx)
-	if err != nil {
-		return nil, error_helpers.NewErrorsAndWarning(err)
+	variableMap, ew := load_mod.LoadVariableDefinitions(ctx, w.Path, variablesParseCtx)
+	if ew.Error != nil {
+		return nil, ew
 	}
 	// get the values
-	return load_mod.GetVariableValues(variablesParseCtx, variableMap, validateMissing)
+	m, moreEw := load_mod.GetVariableValues(variablesParseCtx, variableMap, validateMissing)
+	ew.Merge(moreEw)
+	return m, ew
 }
 
-// build options used to load workspace
-func (w *Workspace) getParseContext(ctx context.Context) (*parse.ModParseContext, error) {
+func (w *Workspace) GetParseContext(ctx context.Context) (*parse.ModParseContext, error) {
 	workspaceLock, err := w.loadWorkspaceLock(ctx)
 	if err != nil {
 		return nil, err
 	}
+	listOptions := filehelpers.ListOptions{
+		Flags:   filehelpers.FilesRecursive,
+		Exclude: w.exclusions,
+		// load files specified by inclusions
+		Include: filehelpers.InclusionsFromExtensions(app_specific.ModDataExtensions),
+	}
 
-	parseCtx := parse.NewModParseContext(workspaceLock,
-		w.Path,
+	parseCtx, err := parse.NewModParseContext(workspaceLock, w.Path,
 		parse.WithParseFlags(parse.CreateDefaultMod),
-		parse.WithListOptions(filehelpers.ListOptions{
-			Flags:   filehelpers.FilesRecursive,
-			Exclude: w.exclusions,
-			// load files specified by inclusions
-			Include: filehelpers.InclusionsFromExtensions(app_specific.ModDataExtensions),
-		}))
+		parse.WithListOptions(listOptions),
+		parse.WithConnections(w.PipelingConnections),
+		parse.WithLateBinding(w.SupportLateBinding),
+		parse.WithConfigValueMap(w.configValueMaps),
+		parse.WithDecoderOptions(w.decoderOptions...))
 
-	parseCtx.Credentials = w.Credentials
-	parseCtx.Integrations = w.Integrations
-	parseCtx.Notifiers = w.Notifiers
-
-	// I don't think we need CredentialImports here .. it's fully resolved to Credentials at startup
+	if err != nil {
+		return nil, err
+	}
 
 	return parseCtx, nil
 }
@@ -320,28 +311,13 @@ func (w *Workspace) loadWorkspaceLock(ctx context.Context) (*versionmap.Workspac
 
 	// if this is the old format, migrate by reinstalling dependencies
 	if workspaceLock.StructVersion() != versionmap.WorkspaceLockStructVersion {
-		// NOTE - this migration will be occurring when we are loading the variable values, i.e. we have not
-		// loaded the full mod definition yet - so we have not loaded the require block yet
-		// Load the require block, ignoring any variable errors
-		if w.ModfileExists() {
-			require, modShortName, _ := parse.ParseModRequireAndShortName(w.modFilePath)
-			// ignore any errors loading the require block
-			w.Mod.Require = require
-			w.Mod.ShortName = modShortName
-		}
-
-		opts := &modinstaller.InstallOpts{WorkspaceMod: w.Mod, UpdateStrategy: constants.ModUpdateMinimal}
-
-		installData, err := modinstaller.InstallWorkspaceDependencies(ctx, opts)
-		if err != nil {
-			return nil, err
-		}
-		workspaceLock = installData.NewLock
+		return nil, fmt.Errorf("workspace lock file is out of date, please run 'steampipe install' to update")
 	}
+
 	return workspaceLock, nil
 }
 
-func (w *Workspace) loadExclusions() error {
+func (w *Workspace) LoadExclusions() error {
 	// default to ignoring hidden files and folders
 	w.exclusions = []string{
 		// ignore any hidden folder
@@ -378,20 +354,32 @@ func (w *Workspace) loadExclusions() error {
 	return nil
 }
 
-func (w *Workspace) verifyResourceRuntimeDependencies() error {
-	for _, d := range w.Mod.ResourceMaps.Dashboards {
-		if err := d.ValidateRuntimeDependencies(w); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // populate the mod resource maps with variables from the parse context
 func (w *Workspace) populateVariablesOnlyMod(parseCtx *parse.ModParseContext) error_helpers.ErrorAndWarnings {
 	var diags hcl.Diagnostics
 	for _, v := range parseCtx.Variables.ToArray() {
-		diags = append(diags, w.Mod.ResourceMaps.AddResource(v)...)
+		diags = append(diags, w.Mod.GetModResources().AddResource(v)...)
 	}
 	return error_helpers.DiagsToErrorsAndWarnings("", diags)
+}
+
+func (w *Workspace) LoadLock() {
+	w.loadLock.Lock()
+}
+
+func (w *Workspace) LoadUnlock() {
+	w.loadLock.Unlock()
+}
+
+// GetModResources implements ModResourcesProvider
+func (w *Workspace) GetModResources() modconfig.ModResources {
+
+	w.LoadLock()
+	defer w.LoadUnlock()
+
+	return w.Mod.GetModResources()
+}
+
+func (w *Workspace) GetResource(parsedName *modconfig.ParsedResourceName) (resource modconfig.HclResource, found bool) {
+	return w.GetModResources().GetResource(parsedName)
 }

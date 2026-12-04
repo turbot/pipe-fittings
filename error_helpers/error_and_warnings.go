@@ -1,10 +1,8 @@
 package error_helpers
 
 import (
-	"fmt"
-
 	"github.com/hashicorp/hcl/v2"
-	"golang.org/x/exp/slog"
+	"github.com/turbot/pipe-fittings/v2/sperr"
 )
 
 type ErrorAndWarnings struct {
@@ -23,25 +21,16 @@ func EmptyErrorsAndWarning() ErrorAndWarnings {
 }
 
 func NewErrorsAndWarning(err error, warnings ...string) ErrorAndWarnings {
-	if err != nil {
-		slog.Error("ErrorAndWarnings", "err", err, "warnings", warnings)
-	}
-
-	if len(warnings) > 0 {
-		slog.Warn("ErrorAndWarnings", "err", err, "warnings", warnings)
-	}
-
 	return ErrorAndWarnings{
 		Error: err, Warnings: warnings,
 	}
 }
 
-func (r *ErrorAndWarnings) WrapErrorWithMessage(msg string) *ErrorAndWarnings {
+func (r *ErrorAndWarnings) WrapErrorWithMessage(msg string) ErrorAndWarnings {
 	if r.Error != nil {
-		// r.Error = sperr.WrapWithMessage(r.Error, msg)
-		r.Error = fmt.Errorf(r.Error.Error() + " " + msg)
+		r.Error = sperr.WrapWithMessage(r.Error, "%s", msg)
 	}
-	return r
+	return *r
 }
 
 func (r *ErrorAndWarnings) AddWarning(warnings ...string) {

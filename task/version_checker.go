@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
-	"github.com/turbot/pipe-fittings/app_specific"
-	"github.com/turbot/pipe-fittings/utils"
+	"github.com/turbot/pipe-fittings/v2/app_specific"
+	"github.com/turbot/pipe-fittings/v2/utils"
 )
 
 type CLIVersionCheckResponse struct {
@@ -19,7 +19,7 @@ type CLIVersionCheckResponse struct {
 	ChangelogURL string `json:"html,omitempty"`
 }
 
-// VersionChecker :: the version checker struct composition container.
+// VersionChecker - version checker struct composition container.
 // versionChecker MUST not be instantiated manually. Use `CreateVersionChecker` instead
 type versionChecker struct {
 	checkResult *CLIVersionCheckResponse // a channel to store the HTTP response

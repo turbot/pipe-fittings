@@ -1,14 +1,15 @@
 package utils
 
 import (
+	"encoding/json"
 	"fmt"
-	"github.com/turbot/pipe-fittings/app_specific"
+	"io"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/logrusorgru/aurora"
-	"github.com/olekukonko/tablewriter"
+	"github.com/turbot/pipe-fittings/v2/app_specific"
 )
 
 type timeLog struct {
@@ -39,9 +40,9 @@ func LogTime(operation string) {
 	Timing = append(Timing, timeLog{time.Now(), elapsed, cumulative, operation})
 }
 
-func DisplayProfileData() {
+func DisplayProfileData(op io.Writer) {
 	if shouldProfile() {
-		fmt.Println("Timing") //nolint:forbidigo // TODO: better way to print out? Or maybe this is acceptable
+		fmt.Fprint(op, "Timing\n") //nolint:forbidigo // TODO: better way to print out? Or maybe this is acceptable
 
 		var data [][]string
 		for _, logEntry := range Timing {
@@ -55,13 +56,27 @@ func DisplayProfileData() {
 			itemData = append(itemData, logEntry.Cumulative.String())
 			data = append(data, itemData)
 		}
-		table := tablewriter.NewWriter(os.Stdout)
-		table.SetHeader([]string{"Operation", "Elapsed", "Cumulative"})
-		table.SetBorder(true)
-		table.SetReflowDuringAutoWrap(false)
-		table.SetAutoWrapText(false)
-		table.AppendBulk(data)
-		table.Render()
+		table := NewASCIITable(op)
+		table.Header([]string{"Operation", "Elapsed", "Cumulative"})
+		_ = table.Bulk(data)
+		_ = table.Render()
 	}
+}
 
+func DisplayProfileDataJsonl(op io.Writer) {
+	if shouldProfile() {
+		// Create a new JSON encoder
+		encoder := json.NewEncoder(op)
+
+		for _, logEntry := range Timing {
+			var itemData []string
+			itemData = append(itemData, logEntry.Operation)
+			itemData = append(itemData, logEntry.Interval.String())
+			itemData = append(itemData, logEntry.Cumulative.String())
+
+			if err := encoder.Encode(itemData); err != nil {
+				panic(err)
+			}
+		}
+	}
 }

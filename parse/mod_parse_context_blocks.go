@@ -2,12 +2,11 @@ package parse
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/turbot/go-kit/helpers"
-	"github.com/turbot/pipe-fittings/hclhelpers"
-	"github.com/turbot/pipe-fittings/modconfig"
+	"github.com/turbot/pipe-fittings/v2/hclhelpers"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
 )
 
 // DetermineBlockName determines if the block is anonymous, and if so, returns a unique name for the block,
@@ -88,8 +87,7 @@ func (m *ModParseContext) getUniqueName(blockType string, parent string) string 
 			childCount++
 		}
 	}
-	sanitisedParentName := strings.ReplaceAll(parent, ".", "_")
-	return fmt.Sprintf("%s_anonymous_%s_%d", sanitisedParentName, blockType, childCount)
+	return modconfig.AnonymousBlockName(parent, blockType, childCount)
 }
 
 func (m *ModParseContext) addChildBlockForParent(parent, child string) {

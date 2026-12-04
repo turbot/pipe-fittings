@@ -6,9 +6,9 @@ import (
 	"io"
 
 	"github.com/spf13/viper"
-	"github.com/turbot/pipe-fittings/color"
-	"github.com/turbot/pipe-fittings/constants"
-	"github.com/turbot/pipe-fittings/sanitize"
+	"github.com/turbot/pipe-fittings/v2/color"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/sanitize"
 )
 
 type StringPrinter[T any] struct {
@@ -41,7 +41,12 @@ func (p StringPrinter[T]) PrintResource(_ context.Context, r PrintableResource[T
 				JsonFormatter:  color.NewJsonFormatter(!enableColor),
 			}
 
-			str := item.String(sanitize.Instance, colorOpts)
+			var str string
+			if p.Sanitizer != nil {
+				str = item.String(p.Sanitizer, colorOpts)
+			} else {
+				str = item.String(sanitize.Instance, colorOpts)
+			}
 
 			if _, err := writer.Write([]byte(str)); err != nil {
 				return fmt.Errorf("error printing resource")

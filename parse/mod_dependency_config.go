@@ -3,8 +3,8 @@ package parse
 import (
 	"fmt"
 
-	"github.com/turbot/pipe-fittings/modconfig"
-	"github.com/turbot/pipe-fittings/versionmap"
+	"github.com/turbot/pipe-fittings/v2/modconfig"
+	"github.com/turbot/pipe-fittings/v2/versionmap"
 )
 
 type ModDependencyConfig struct {
@@ -13,9 +13,7 @@ type ModDependencyConfig struct {
 }
 
 func (c ModDependencyConfig) SetModProperties(mod *modconfig.Mod) {
-	mod.Version = &c.ModDependency.DependencyVersion
-	mod.DependencyPath = c.DependencyPath
-	mod.DependencyName = c.ModDependency.Name
+	mod.SetDependencyConfig(&c.ModDependency.DependencyVersion, c.DependencyPath, c.ModDependency.Name)
 }
 
 func NewDependencyConfig(modDependency *versionmap.ResolvedVersionConstraint) *ModDependencyConfig {

@@ -251,6 +251,166 @@ var coerceValueTests = []coerceValueTest{
 		expected: 3.14,
 		ctyType:  cty.Number,
 	},
+	{
+		title: "list of strings",
+		input: "[\"foo\", \"bar\", \"baz\"]",
+		expected: []string{
+			"foo",
+			"bar",
+			"baz",
+		},
+		ctyType: cty.List(cty.String),
+	},
+	{
+		title: "list of numbers",
+		input: "[1, 2, 3]",
+		expected: []float64{
+			1,
+			2,
+			3,
+		},
+		ctyType: cty.List(cty.Number),
+	},
+	{
+		title: "list of bools",
+		input: "[true, false, true]",
+		expected: []bool{
+			true,
+			false,
+			true,
+		},
+		ctyType: cty.List(cty.Bool),
+	},
+	{
+		title: "list of lists of strings",
+		input: "[[\"foo\", \"bar\"], [\"baz\", \"qux\"]]",
+		expected: []any{
+			[]any{"foo", "bar"},
+			[]any{"baz", "qux"},
+		},
+		ctyType: cty.List(cty.List(cty.String)),
+	},
+	{
+		title: "list of lists of numbers",
+		input: "[[1, 2], [3, 4]]",
+		expected: []any{
+			[]any{1, 2},
+			[]any{3, 4},
+		},
+		ctyType: cty.List(cty.List(cty.Number)),
+	},
+	{
+		title: "list of lists of bools",
+		input: "[[true, false], [false, true]]",
+		expected: []any{
+			[]any{true, false},
+			[]any{false, true},
+		},
+		ctyType: cty.List(cty.List(cty.Bool)),
+	},
+	{
+		title: "map of strings",
+		input: "{\"foo\": \"bar\", \"baz\": \"qux\"}",
+		expected: map[string]string{
+			"foo": "bar",
+			"baz": "qux",
+		},
+		ctyType: cty.Map(cty.String),
+	},
+	{
+		title: "map of numbers",
+		input: "{\"foo\": 1, \"baz\": 2}",
+		expected: map[string]float64{
+			"foo": 1,
+			"baz": 2,
+		},
+		ctyType: cty.Map(cty.Number),
+	},
+	{
+		title: "map of bools",
+		input: "{\"foo\": true, \"baz\": false}",
+		expected: map[string]bool{
+			"foo": true,
+			"baz": false,
+		},
+		ctyType: cty.Map(cty.Bool),
+	},
+	{
+		title: "map of lists of strings",
+		input: "{\"foo\": [\"bar\", \"baz\"], \"baz\": [\"qux\", \"quux\"]}",
+		expected: map[string]any{
+			"foo": []any{"bar", "baz"},
+			"baz": []any{"qux", "quux"},
+		},
+		ctyType: cty.Map(cty.List(cty.String)),
+	},
+	{
+		title: "map of lists of numbers",
+		input: "{\"foo\": [1, 2], \"baz\": [3, 4]}",
+		expected: map[string]any{
+			"foo": []any{1, 2},
+			"baz": []any{3, 4},
+		},
+		ctyType: cty.Map(cty.List(cty.Number)),
+	},
+	{
+		title: "map of lists of bools",
+		input: "{\"foo\": [true, false], \"baz\": [false, true]}",
+		expected: map[string]any{
+			"foo": []any{true, false},
+			"baz": []any{false, true},
+		},
+		ctyType: cty.Map(cty.List(cty.Bool)),
+	},
+	{
+		title: "map of any",
+		input: "{\"foo\": \"bar\", \"baz\": [\"qux\", \"quux\"]}",
+		expected: map[string]any{
+			"foo": "bar",
+			"baz": []any{"qux", "quux"},
+		},
+		ctyType: cty.Map(cty.DynamicPseudoType),
+	},
+	{
+		title: "list of any",
+		input: "[\"foo\", 3, true]",
+		expected: []any{
+			"foo",
+			3,
+			true,
+		},
+		ctyType: cty.List(cty.DynamicPseudoType),
+	},
+	{
+		title: "list of any 2",
+		input: "[\"foo\", 3, true, [\"bar\", 4]]",
+		expected: []any{
+			"foo",
+			3,
+			true,
+			[]any{"bar", 4},
+		},
+		ctyType: cty.List(cty.DynamicPseudoType),
+	},
+	{
+		title:    "list of any 3",
+		input:    "[\"foo\", 3, true, [\"bar\", 4], {\"baz\": \"qux\"}]",
+		expected: []any{"foo", 3, true, []any{"bar", 4}, map[string]any{"baz": "qux"}},
+		ctyType:  cty.List(cty.DynamicPseudoType),
+	},
+	{
+		title: "map of map of any",
+		input: "{\"foo\": {\"bar\": \"baz\"}, \"baz\": {\"qux\": \"quux\"}}",
+		expected: map[string]any{
+			"foo": map[string]any{
+				"bar": "baz",
+			},
+			"baz": map[string]any{
+				"qux": "quux",
+			},
+		},
+		ctyType: cty.Map(cty.Map(cty.DynamicPseudoType)),
+	},
 }
 
 func TestCoerceValue(tm *testing.T) {
@@ -265,6 +425,142 @@ func TestCoerceValue(tm *testing.T) {
 			}
 
 			assert.Equal(tc.expected, ctyValue)
+		})
+	}
+}
+
+type ctyTypeToHclTypeTest struct {
+	input    cty.Type
+	expected string
+}
+
+var ctyTypeToHclTypeTests = map[string]ctyTypeToHclTypeTest{
+	"dynamic pseudo type": {
+		input:    cty.DynamicPseudoType, // this comes as cty.NilType so the underlying type is unknown
+		expected: "any",
+	},
+	"list of any": {
+		input:    cty.List(cty.DynamicPseudoType),
+		expected: "list(any)",
+	},
+	"map of any": {
+		input:    cty.Map(cty.DynamicPseudoType),
+		expected: "map(any)",
+	},
+	"list of list of any": {
+		input:    cty.List(cty.List(cty.DynamicPseudoType)),
+		expected: "list(list(any))",
+	},
+	"map of list of any": {
+		input:    cty.Map(cty.List(cty.DynamicPseudoType)),
+		expected: "map(list(any))",
+	},
+	"empty object": {
+		input: cty.EmptyObject,
+		// make sure there are 2 spaces after the open bracket
+		expected: `{
+  
+}`,
+	},
+	"empty tuple": {
+		input:    cty.EmptyTuple,
+		expected: "tuple([])",
+	},
+	"simple string": {
+		input:    cty.String,
+		expected: "string",
+	},
+	"simple bool": {
+		input:    cty.Bool,
+		expected: "bool",
+	},
+	"simple number": {
+		input:    cty.Number,
+		expected: "number",
+	},
+	"list of string": {
+		input:    cty.List(cty.String),
+		expected: "list(string)",
+	},
+	"list of number": {
+		input:    cty.List(cty.Number),
+		expected: "list(number)",
+	},
+	"list of bool": {
+		input:    cty.List(cty.Bool),
+		expected: "list(bool)",
+	},
+	"list of list of string": { // ["list",["list","string"]]
+		input:    cty.List(cty.List(cty.String)),
+		expected: "list(list(string))",
+	},
+	"map of string": {
+		input:    cty.Map(cty.String),
+		expected: "map(string)",
+	},
+	"map of number": { // ["map","number"]
+		input:    cty.Map(cty.Number),
+		expected: "map(number)",
+	},
+	"map of bool": {
+		input:    cty.Map(cty.Bool),
+		expected: "map(bool)",
+	},
+	"map of map of string": {
+		input:    cty.Map(cty.Map(cty.String)),
+		expected: "map(map(string))",
+	},
+	"map of a list of string": {
+		input:    cty.Map(cty.List(cty.String)),
+		expected: "map(list(string))",
+	},
+	"map of a list of number": {
+		input:    cty.Map(cty.List(cty.Number)),
+		expected: "map(list(number))",
+	},
+	"map of a list of bool": { // ["map",["list","bool"]]
+		input:    cty.Map(cty.List(cty.Bool)),
+		expected: "map(list(bool))",
+	},
+	"map of a list of a map of a list of a bool": { // ["map",["list",["map",["list","bool"]]]]
+		input:    cty.Map(cty.List(cty.Map(cty.List(cty.Bool)))),
+		expected: "map(list(map(list(bool))))",
+	},
+	"list of a list of a list of a map of a list of a number": {
+		input:    cty.List(cty.List(cty.List(cty.Map(cty.List(cty.Number))))),
+		expected: "list(list(list(map(list(number)))))",
+	},
+	"object": { // ["object",{"bar":"number","foo":"string"}]
+		input: cty.Object(map[string]cty.Type{"foo": cty.String, "bar": cty.Number}),
+		expected: `{
+  bar = number
+  foo = string
+}`,
+	},
+	"object with list": { //  ["object",{"bar":["list","number"],"foo":"string"}]
+		input: cty.Object(map[string]cty.Type{"foo": cty.String, "bar": cty.List(cty.Number)}),
+		expected: `{
+  bar = list(number)
+  foo = string
+}`,
+	},
+}
+
+func TestCtyTypeToHclType(t *testing.T) {
+
+	for name, test := range ctyTypeToHclTypeTests {
+
+		t.Run(name, func(t *testing.T) {
+			res := CtyTypeToHclType(test.input)
+			if test.expected != res {
+				t.Errorf("Test: '%s'' FAILED : \nexpected:\n %v \ngot:\n %v\n", name, test.expected, res)
+			}
+			// b, err := json.Marshal(test.input)
+			// if err != nil {
+			// 	t.Error(err)
+			// }
+
+			// t.Log(string(b))
 		})
 	}
 }

@@ -2,9 +2,10 @@ package modinstaller
 
 import (
 	"fmt"
+
 	"github.com/spf13/viper"
-	"github.com/turbot/pipe-fittings/constants"
-	"github.com/turbot/pipe-fittings/utils"
+	"github.com/turbot/pipe-fittings/v2/constants"
+	"github.com/turbot/pipe-fittings/v2/utils"
 	"github.com/xlab/treeprint"
 )
 
@@ -61,7 +62,7 @@ func BuildInstallSummary(installData *InstallData) string {
 		if len(installData.Lock.InstallCache) == 0 {
 			return "No mods are installed"
 		}
-		return "All targetted mods are up to date"
+		return "All targeted mods are up to date"
 	}
 	return fmt.Sprintf("%s%s%s%s", installString, upgradeString, downgradeString, uninstallString)
 }
