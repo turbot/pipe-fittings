@@ -48,12 +48,34 @@ type VersionChecker struct {
 	signature      string
 }
 
+// IsDigestPinned returns whether an installed plugin name (hub.steampipe.io/plugins/turbot/net@sha256-<hex>)
+// pins the plugin to an exact image by its OCI digest. Such a plugin has no update to report.
+func IsDigestPinned(pluginName string) bool {
+	return ociinstaller.NewImageRef(pluginName).IsDigest()
+}
+
+// GetPinnedPlugins returns the plugins, from those given, which are pinned by digest.
+// The update reports leave them out: a CLI uses this to say they are pinned.
+func GetPinnedPlugins(check []*versionfile.InstalledVersion) []*versionfile.InstalledVersion {
+	var pinned []*versionfile.InstalledVersion
+	for _, c := range check {
+		if IsDigestPinned(c.Name) {
+			pinned = append(pinned, c)
+		}
+	}
+	return pinned
+}
+
 // GetUpdateReport looks up and reports the updated version of selective turbot plugins which are listed in versions.json
 func GetUpdateReport(ctx context.Context, installationID string, check []*versionfile.InstalledVersion) map[string]PluginVersionCheckReport {
 	versionChecker := new(VersionChecker)
 	versionChecker.signature = installationID
 
 	for _, c := range check {
+		// a plugin pinned by digest is never checked: the Hub has no newer version of an exact image
+		if IsDigestPinned(c.Name) {
+			continue
+		}
 		if strings.HasPrefix(c.Name, app_specific.DefaultImageRepoDisplayURL) {
 			versionChecker.pluginsToCheck = append(versionChecker.pluginsToCheck, c)
 		}
@@ -69,6 +91,10 @@ func GetAllUpdateReport(ctx context.Context, installationID string, pluginVersio
 	versionChecker.pluginsToCheck = []*versionfile.InstalledVersion{}
 
 	for _, p := range pluginVersions {
+		// a plugin pinned by digest is never checked: the Hub has no newer version of an exact image
+		if IsDigestPinned(p.Name) {
+			continue
+		}
 		if strings.HasPrefix(p.Name, app_specific.DefaultImageRepoDisplayURL) {
 			versionChecker.pluginsToCheck = append(versionChecker.pluginsToCheck, p)
 		}
@@ -208,6 +234,10 @@ func (v *VersionChecker) requestServerForLatest(ctx context.Context, payload []v
 }
 
 func GetLatestPluginVersionByConstraint(ctx context.Context, installationID string, org string, name string, constraint string) (*ResolvedPluginVersion, error) {
+	if strings.HasPrefix(constraint, "sha256-") || strings.HasPrefix(constraint, "sha256:") {
+		// a digest names an exact image: there is no version to resolve, so nothing to ask the Hub
+		return nil, fmt.Errorf("%s/%s is pinned by digest (%s): it has no version constraint to resolve", org, name, constraint)
+	}
 	vc := VersionChecker{signature: installationID}
 	payload := []versionCheckCorePayload{
 		{

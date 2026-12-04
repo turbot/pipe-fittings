@@ -35,7 +35,15 @@ func InstallPlugin(ctx context.Context, imageRef string, constraint string, sub 
 	}()
 
 	ref := NewImageRef(imageRef)
+	if err := ref.Validate(); err != nil {
+		return nil, err
+	}
+	if ref.IsDigest() {
+		// a plugin pinned by digest has no constraint: the digest is the pin
+		constraint = ref.Digest()
+	}
 	imageDownloader := NewPluginOciDownloader(baseImageRef, mediaTypesProvider)
+	imageDownloader.plainHTTP = config.plainHTTP
 
 	sub <- struct{}{}
 	image, err := imageDownloader.Download(ctx, ref, ImageTypePlugin, tempDir)
