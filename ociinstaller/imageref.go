@@ -196,7 +196,7 @@ func getCondensedImageRef(imageRef string) string {
 
 func getFullImageRef(imagePath string) string {
 	// the name of the image, and what follows it: the tag (default `latest`) or the digest
-	name := imagePath
+	var name string
 	suffix := ":" + DefaultImageTag
 	if i := strings.Index(imagePath, "@sha256:"); i >= 0 {
 		// a digest ref keeps its digest whole

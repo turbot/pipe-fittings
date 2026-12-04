@@ -118,7 +118,7 @@ func TestNonDigestRefsAreUnchanged(t *testing.T) {
 func TestDigestRefKeepsItsDigestWhenAConstraintIsGiven(t *testing.T) {
 	setTestImageRepo(t, "ghcr.io/turbot/steampipe", "hub.steampipe.io")
 
-	got := NewImageRef("net@"+testDigest).DisplayImageRefConstraintOverride("latest")
+	got := NewImageRef("net@" + testDigest).DisplayImageRefConstraintOverride("latest")
 	if want := "hub.steampipe.io/plugins/turbot/net@sha256-" + testDigestHex; got != want {
 		t.Errorf("DisplayImageRefConstraintOverride = %q, want %q", got, want)
 	}
