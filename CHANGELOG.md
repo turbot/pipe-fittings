@@ -2,6 +2,10 @@
 
 Shared Pipes Component
 
+## [2.12.0] - 2026-12-04
+
+- A plugin can now be installed by OCI digest, and the update check leaves a pinned plugin alone. (#863)
+
 ## [2.11.1] - 2026-12-03
 
 ### Security
