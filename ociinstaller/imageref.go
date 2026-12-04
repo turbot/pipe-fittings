@@ -2,6 +2,7 @@ package ociinstaller
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/turbot/pipe-fittings/v2/app_specific"
@@ -13,6 +14,13 @@ const (
 	DefaultImageType = "plugins"
 )
 
+// digestPattern is the only digest form accepted: sha256 and 64 lowercase hex digits
+var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// displayDigestSuffix matches the file-system safe form of a digest, as it appears in a
+// display ref or an installed plugin name (aws@sha256-<hex>)
+var displayDigestSuffix = regexp.MustCompile(`@sha256-([0-9a-f]{64})$`)
+
 // ImageRef a struct encapsulating a ref to an OCI image
 type ImageRef struct {
 	RequestedRef string
@@ -21,9 +29,51 @@ type ImageRef struct {
 // NewImageRef creates and returns a New ImageRef
 func NewImageRef(ref string) *ImageRef {
 	ref = sanitizeRefStream(ref)
+	// an installed plugin name carries the digest as sha256-<hex> (see DisplayImageRef):
+	// read it back as the digest it stands for, so the name round-trips
+	ref = displayDigestSuffix.ReplaceAllString(ref, "@sha256:$1")
 	return &ImageRef{
 		RequestedRef: ref,
 	}
+}
+
+// IsDigest returns whether the ref pins the image by its OCI digest (aws@sha256:<64 hex>).
+// A ref carrying a malformed digest is not a digest ref: Validate reports why.
+func (r *ImageRef) IsDigest() bool {
+	return digestPattern.MatchString(r.stream())
+}
+
+// Digest returns the digest the ref pins the image to (sha256:<64 hex>), or "" if it does not pin one
+func (r *ImageRef) Digest() string {
+	if r.IsDigest() {
+		return r.stream()
+	}
+	return ""
+}
+
+// Validate returns an error if the ref carries a digest which is not sha256: followed by 64 lowercase hex digits.
+// A ref with no digest is always valid.
+func (r *ImageRef) Validate() error {
+	stream := r.stream()
+	if !strings.Contains(stream, ":") && !strings.HasPrefix(stream, "sha256") {
+		// a tag, a version or a constraint - not a digest
+		return nil
+	}
+	if !digestPattern.MatchString(stream) {
+		return fmt.Errorf("invalid image digest %q in %q: expected the form sha256:<64 lowercase hex digits>", stream, r.RequestedRef)
+	}
+	if name := strings.TrimSuffix(r.RequestedRef, "@"+stream); strings.Contains(name, "@") {
+		return fmt.Errorf("invalid image ref %q: a ref pinned by digest cannot also name a version (expected <image>@sha256:<64 lowercase hex digits>)", r.RequestedRef)
+	}
+	return nil
+}
+
+// stream returns the text after the last '@' in the requested ref (a version, a constraint or a digest)
+func (r *ImageRef) stream() string {
+	if i := strings.LastIndex(r.RequestedRef, "@"); i >= 0 {
+		return r.RequestedRef[i+1:]
+	}
+	return ""
 }
 
 // ActualImageRef returns the actual, physical full image ref
@@ -48,23 +98,28 @@ func (r *ImageRef) ActualImageRef() string {
 // (hub.steampipe.io/plugins/turbot/aws@1.0.0)
 func (r *ImageRef) DisplayImageRef() string {
 	fullRef := r.ActualImageRef()
-	if isDigestRef(fullRef) {
-		fullRef = strings.ReplaceAll(fullRef, ":", "-")
-	}
-	fullRef = strings.ReplaceAll(fullRef, ":", "@")
 
+	// swap the registry first, so a ':' left in the registry host (a port) is not taken for a tag separator
 	if strings.HasPrefix(fullRef, app_specific.DefaultImageRepoActualURL) {
 		fullRef = strings.ReplaceAll(fullRef, app_specific.DefaultImageRepoActualURL, app_specific.DefaultImageRepoDisplayURL)
 	}
 
-	return fullRef
+	if isDigestRef(fullRef) {
+		// make the digest file-system safe (sha256-<hex>)
+		fullRef = strings.ReplaceAll(fullRef, "@sha256:", "@sha256-")
+	}
+	return strings.ReplaceAll(fullRef, ":", "@")
 }
 
 // DisplayImageRefConstraintOverride returns a "friendly" user-facing version of the image ref
 // but with the version replaced by provided constraint
 // (hub.steampipe.io/plugins/turbot/aws@^1.0)
+// A ref pinned by digest keeps its digest: it has no constraint to override.
 func (r *ImageRef) DisplayImageRefConstraintOverride(constraint string) string {
 	dir := r.DisplayImageRef()
+	if r.IsDigest() {
+		return dir
+	}
 	s := strings.Split(dir, "@")
 	return fmt.Sprintf("%s@%s", s[0], constraint)
 }
@@ -140,28 +195,34 @@ func getCondensedImageRef(imageRef string) string {
 //		hub.steampipe.io/plugin/turbot/aws@1.0.0
 
 func getFullImageRef(imagePath string) string {
-
-	tag := DefaultImageTag
-
-	// Get the tag, default to `latest`
-	items := strings.Split(imagePath, ":")
-	if len(items) > 1 {
-		tag = items[1]
+	// the name of the image, and what follows it: the tag (default `latest`) or the digest
+	name := imagePath
+	suffix := ":" + DefaultImageTag
+	if i := strings.Index(imagePath, "@sha256:"); i >= 0 {
+		// a digest ref keeps its digest whole
+		name, suffix = imagePath[:i], imagePath[i:]
+	} else {
+		// Get the tag, default to `latest`
+		items := strings.Split(imagePath, ":")
+		name = items[0]
+		if len(items) > 1 {
+			suffix = ":" + items[1]
+		}
 	}
 
 	// Image path
-	parts := strings.Split(items[0], "/")
+	parts := strings.Split(name, "/")
 	switch len(parts) {
 	case 1: //ex:  aws
-		return fmt.Sprintf("%s/%s/%s/%s:%s", app_specific.DefaultImageRepoActualURL, DefaultImageType, DefaultImageOrg, parts[len(parts)-1], tag)
+		return fmt.Sprintf("%s/%s/%s/%s%s", app_specific.DefaultImageRepoActualURL, DefaultImageType, DefaultImageOrg, parts[len(parts)-1], suffix)
 	case 2: //ex:   turbot/aws OR dockerhub.com/my-image
 		org := parts[len(parts)-2]
 		if strings.Contains(org, ".") {
-			return fmt.Sprintf("%s:%s", items[0], tag)
+			return name + suffix
 		}
-		return fmt.Sprintf("%s/%s/%s/%s:%s", app_specific.DefaultImageRepoActualURL, DefaultImageType, org, parts[len(parts)-1], tag)
+		return fmt.Sprintf("%s/%s/%s/%s%s", app_specific.DefaultImageRepoActualURL, DefaultImageType, org, parts[len(parts)-1], suffix)
 	default: //ex: ghcr.io/turbot/steampipe/plugins/turbot/aws
-		return fmt.Sprintf("%s:%s", items[0], tag)
+		return name + suffix
 	}
 }
 
