@@ -22,7 +22,15 @@
   },
   "chores": {
     "security-audit": {
-      "off": true
+      "when": "mon week 3",
+      "areas": [
+        "plugin and mod image downloads and unpacking (ociinstaller)",
+        "mod installs from git and local paths, access tokens, lock file (modinstaller)",
+        "Pipes login, API tokens and workspace calls (pipes)",
+        "credential files and secret redaction in output (credential, sanitize)",
+        "permitted paths and contained-path checks on mod and config files (permitted_paths, filepaths)",
+        "database connections: Postgres, DuckDB, SQLite, MySQL (backend)"
+      ]
     },
     "secret-scan": {
       "off": true
@@ -30,9 +38,6 @@
     "dependencies": {
       "when": "tue week 1",
       "mergeByHand": true
-    },
-    "dependabot-cant-fix": {
-      "off": true
     }
   }
 }
