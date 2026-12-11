@@ -58,24 +58,3 @@ jobs:
             exit 1
           fi
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-
-  # The `ci` check, kept for now: `develop` and `main` still require it, and Shipyard's release record runs this workflow
-  # by hand on a release PR into `main`. It posts the same result as `test-pr` by needing it, and is dropped once both
-  # rules require `test-pr`.
-  ci:
-    name: ci
-    needs: [test-pr]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check test-pr
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          bad=$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"')
-          if [ -n "$bad" ]; then
-            echo "::error title=ci::test-pr did not pass"
-            echo "$bad"
-            exit 1
-          fi
-          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
