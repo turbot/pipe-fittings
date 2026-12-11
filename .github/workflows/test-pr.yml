@@ -1,4 +1,4 @@
-name: Go Lint and Test
+name: test-pr
 on:
   push:
     tags:
@@ -37,10 +37,10 @@ jobs:
       - name: Run tests
         run: make test
 
-  # The `ci` check: Shipyard's release record runs this workflow by hand on a release PR into `main`, and `main`'s rule
-  # is to require `ci`. It needs every job above, so adding, renaming or splitting a job never changes the rule.
-  ci:
-    name: ci
+  # The `test-pr` check, the last job of this file: it is what holds a PR. It needs every test job above, so a job added
+  # here holds the PR once it is listed under `needs`, with no change to the branch rule.
+  test-pr:
+    name: test-pr
     needs: [golangci]
     # Always runs, so a failed or cancelled job needed above fails it instead of leaving it skipped.
     if: ${{ always() }}
@@ -53,7 +53,28 @@ jobs:
           # A job skipped on purpose is fine; anything but success or skipped fails.
           bad=$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"')
           if [ -n "$bad" ]; then
-            echo "::error title=ci::A job this gates did not pass"
+            echo "::error title=test-pr::A job this gates did not pass"
+            echo "$bad"
+            exit 1
+          fi
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+
+  # The `ci` check, kept for now: `develop` and `main` still require it, and Shipyard's release record runs this workflow
+  # by hand on a release PR into `main`. It posts the same result as `test-pr` by needing it, and is dropped once both
+  # rules require `test-pr`.
+  ci:
+    name: ci
+    needs: [test-pr]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check test-pr
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          bad=$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"')
+          if [ -n "$bad" ]; then
+            echo "::error title=ci::test-pr did not pass"
             echo "$bad"
             exit 1
           fi
