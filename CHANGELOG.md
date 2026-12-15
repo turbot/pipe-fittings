@@ -2,6 +2,12 @@
 
 Shared Pipes Component
 
+## [2.12.1] - 2026-12-15
+
+### Security
+
+- Move the indirect dependency klauspost/compress to v1.20.2, which fixes GHSA-fpmh-frq8-7rj8. (#882)
+
 ## [2.12.0] - 2026-12-04
 
 - A plugin can now be installed by OCI digest, and the update check leaves a pinned plugin alone. (#863)
