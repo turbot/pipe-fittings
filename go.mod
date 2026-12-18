@@ -56,7 +56,7 @@ require (
 	github.com/sagikazarmark/slog-shim v0.1.0
 	github.com/shirou/gopsutil v3.21.11+incompatible
 	github.com/turbot/pipes-sdk-go v0.16.1
-	github.com/turbot/terraform-components v0.0.0-20260326173411-f13124d16b98
+	github.com/turbot/terraform-components v0.1.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/text v0.44.0
 )
