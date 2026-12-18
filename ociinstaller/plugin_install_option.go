@@ -6,6 +6,7 @@ import (
 
 type pluginInstallConfig struct {
 	skipConfigFile  bool
+	plainHTTP       bool
 	getMetadataFunc func(context.Context, string) (map[string][]string, error)
 }
 

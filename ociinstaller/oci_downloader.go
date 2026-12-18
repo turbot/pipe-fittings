@@ -15,6 +15,7 @@ import (
 	"oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/content/file"
 	"oras.land/oras-go/v2/content/memory"
+	"oras.land/oras-go/v2/errdef"
 	"oras.land/oras-go/v2/registry/remote"
 	"oras.land/oras-go/v2/registry/remote/auth"
 	"oras.land/oras-go/v2/registry/remote/credentials"
@@ -33,8 +34,10 @@ type ImageProvider[I OciImageData, C OciImageConfig] interface {
 	EmptyConfig() C
 }
 type OciDownloader[I OciImageData, C OciImageConfig] struct {
-	Images             []*OciImage[I, C]
-	baseImageRef       string
+	Images       []*OciImage[I, C]
+	baseImageRef string
+	// plainHTTP makes the registry client use http, not https - set by tests which fake a registry
+	plainHTTP          bool
 	MediaTypesProvider MediaTypeProvider
 	ImageProvider      ImageProvider[I, C]
 }
@@ -59,8 +62,8 @@ Returns
 	imageDescription, configDescription, config, imageLayers, error
 */
 func (o *OciDownloader[I, C]) Pull(ctx context.Context, ref string, mediaTypes []string, destDir string) (*ocispec.Descriptor, *ocispec.Descriptor, []byte, []ocispec.Descriptor, error) {
-	split := strings.Split(ref, ":")
-	tag := split[len(split)-1]
+	// the reference to fetch is the tag, or the digest if the ref is pinned by one
+	tag, digest := pullReference(ref)
 	log.Println("[TRACE] OciDownloader.Pull:", "preparing to pull ref", ref, "tag", tag, "destDir", destDir)
 
 	// Create the target file store
@@ -95,6 +98,7 @@ func (o *OciDownloader[I, C]) Pull(ctx context.Context, ref string, mediaTypes [
 		Cache:      auth.DefaultCache,
 		Credential: credentials.Credential(credStore), // Use the credential store
 	}
+	repo.PlainHTTP = o.plainHTTP
 
 	// Copy from the remote repository to the file store
 	log.Println("[TRACE] OciDownloader.Pull:", "pulling...")
@@ -118,7 +122,15 @@ func (o *OciDownloader[I, C]) Pull(ctx context.Context, ref string, mediaTypes [
 	}
 	if err != nil {
 		log.Println("[TRACE] OciDownloader.Pull:", "failed to pull", ref, err)
+		if digest != "" {
+			return nil, nil, nil, nil, wrapDigestError(err, digest, ref)
+		}
 		return nil, nil, nil, nil, err
+	}
+	if digest != "" && manifestDescriptor.Digest.String() != digest {
+		// the registry client checks the content it reads against the digest it asked for,
+		// so this is not expected - but never install an image other than the one pinned
+		return nil, nil, nil, nil, fmt.Errorf("the registry returned image %s for the requested digest %s", manifestDescriptor.Digest, digest)
 	}
 	log.Println("[TRACE] OciDownloader.Pull:", "manifest", manifestDescriptor.Digest, manifestDescriptor.MediaType)
 
@@ -194,6 +206,30 @@ func (o *OciDownloader[I, C]) newOciImage() *OciImage[I, C] {
 	i := &OciImage[I, C]{}
 	o.Images = append(o.Images, i)
 	return i
+}
+
+// pullReference returns the registry reference to fetch for a full image ref:
+// the tag (aws:1.0.0), or for a digest ref (aws@sha256:<hex>) the digest as `digest` too.
+func pullReference(ref string) (reference string, digest string) {
+	if i := strings.LastIndex(ref, "@"); i >= 0 && digestPattern.MatchString(ref[i+1:]) {
+		return ref[i+1:], ref[i+1:]
+	}
+	split := strings.Split(ref, ":")
+	return split[len(split)-1], ""
+}
+
+// wrapDigestError makes a failed pull of an image pinned by digest name the digest
+func wrapDigestError(err error, digest string, ref string) error {
+	if errors.Is(err, errdef.ErrNotFound) || isRegistryNotFoundError(err) {
+		return fmt.Errorf("image digest %s was not found in %s: %w", digest, ref[:strings.LastIndex(ref, "@")], err)
+	}
+	return fmt.Errorf("could not pull image digest %s: %w", digest, err)
+}
+
+// isRegistryNotFoundError reports whether err unwraps to a 404 response from the OCI registry
+func isRegistryNotFoundError(err error) bool {
+	var errResp *errcode.ErrorResponse
+	return errors.As(err, &errResp) && errResp.StatusCode == http.StatusNotFound
 }
 
 // isRegistryAuthError reports whether err unwraps to a 401 or 403 response

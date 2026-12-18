@@ -1,0 +1,22 @@
+# How Shipyard releases pipe-fittings. It is a Go library: merging the approved release PR makes the tag, and the tag
+# is the publish, since the Go proxy serves a version once its tag exists.
+kind: go-library
+product: pipe-fittings
+# The first is the main consumer, built against each release candidate.
+consumers:
+  - turbot/powerpipe
+ask:
+  channel: "#powerpipe"
+notShipped:
+  - .claude/
+  - .github/
+  - "**/*_test.go"
+  - workspace/test_data/
+  - filter/test.sh
+  - README.md
+  - Makefile
+  - .golangci.yaml
+  - .gitattributes
+  - .gitignore
+notes:
+  internalTerms: ["turbot-ops", "clitesting", "SPIPETOOLS"]
