@@ -73,11 +73,11 @@ func Ungzip(sourceFile string, destDir string, opts ...UngzipOption) (string, er
 // downloaded image, so only a plain file name is taken, and the result must be inside destDir.
 func gzipDestFile(destDir, name string) (string, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return "", fmt.Errorf("gzip file name '%s' is not a plain file name", name)
+		return "", fmt.Errorf("gzip file name %q is not a plain file name", name)
 	}
 	destFile, err := filepaths.ResolveInside(destDir, name)
 	if err != nil {
-		return "", fmt.Errorf("gzip file name '%s': %w", name, err)
+		return "", fmt.Errorf("gzip file name %q: %w", name, err)
 	}
 	return destFile, nil
 }
