@@ -6,6 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/turbot/pipe-fittings/v2/filepaths"
 )
 
 const defaultMaxDecompressedSize = 500 << 20 // 500 MB size limit for decompressed data
@@ -44,8 +47,11 @@ func Ungzip(sourceFile string, destDir string, opts ...UngzipOption) (string, er
 	// Limit the amount of data being written to prevent decompression bombs
 	limitedReader := io.LimitReader(uncompressedStream, cfg.maxDecompressedSize)
 
-	destFile := filepath.Join(destDir, uncompressedStream.Name)
-	outFile, err := os.OpenFile(destFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, os.ModePerm)
+	destFile, err := gzipDestFile(destDir, uncompressedStream.Name)
+	if err != nil {
+		return "", err
+	}
+	outFile, err := os.OpenFile(destFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0755)
 	if err != nil {
 		return "", err
 	}
@@ -60,6 +66,19 @@ func Ungzip(sourceFile string, destDir string, opts ...UngzipOption) (string, er
 		return "", fmt.Errorf("data was truncated: limit of %d bytes reached", cfg.maxDecompressedSize)
 	}
 
+	return destFile, nil
+}
+
+// gzipDestFile returns where Ungzip writes the file named in a gzip header. The name comes from the
+// downloaded image, so only a plain file name is taken, and the result must be inside destDir.
+func gzipDestFile(destDir, name string) (string, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return "", fmt.Errorf("gzip file name '%s' is not a plain file name", name)
+	}
+	destFile, err := filepaths.ResolveInside(destDir, name)
+	if err != nil {
+		return "", fmt.Errorf("gzip file name '%s': %w", name, err)
+	}
 	return destFile, nil
 }
 
