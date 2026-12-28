@@ -4,11 +4,11 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/awserr"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/sts"
+	"github.com/aws/aws-sdk-go/aws"             //nolint:staticcheck // aws-sdk-go v1 is deprecated; moving to aws-sdk-go-v2 is a separate change
+	"github.com/aws/aws-sdk-go/aws/awserr"      //nolint:staticcheck // aws-sdk-go v1 is deprecated; moving to aws-sdk-go-v2 is a separate change
+	"github.com/aws/aws-sdk-go/aws/credentials" //nolint:staticcheck // aws-sdk-go v1 is deprecated; moving to aws-sdk-go-v2 is a separate change
+	"github.com/aws/aws-sdk-go/aws/session"     //nolint:staticcheck // aws-sdk-go v1 is deprecated; moving to aws-sdk-go-v2 is a separate change
+	"github.com/aws/aws-sdk-go/service/sts"     //nolint:staticcheck // aws-sdk-go v1 is deprecated; moving to aws-sdk-go-v2 is a separate change
 )
 
 func init() {
