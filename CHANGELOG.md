@@ -2,6 +2,12 @@
 
 Shared Pipes Component
 
+## [2.12.2] - 2026-12-29
+
+### Security
+
+- A plugin image's binary can no longer be unpacked outside the plugin folder, and is now created 0755. (#890)
+
 ## [2.12.1] - 2026-12-15
 
 ### Security
