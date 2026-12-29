@@ -38,8 +38,9 @@ running as that user.
 
 Several controls below apply only when `<APP>_PERMITTED_ROOT_PATHS` is set. It is a comma-separated list of
 absolute folders, read from the environment only, by `permitted_paths.Load`. **When it is unset, a mod is
-trusted with every file the user can reach**, through HCL functions and through SQL. Set it before running a mod
-you do not trust.
+trusted with every file the user can reach**, through HCL functions and through SQL. Setting it adds the controls
+marked "with the setting on" in boundary 2, and all of those in boundary 3. It is not a sandbox, and it does not
+make a mod you do not trust safe to run.
 
 - `permitted_paths.Check` follows every symlink in a path and refuses one that ends outside the folders. The
   caller opens the path it returns, not the one it was given.
@@ -47,9 +48,9 @@ you do not trust.
 
 Tests: `permitted_paths/permitted_paths_test.go`.
 
-It limits files only. It does not limit the network or the environment: a mod can still name any database host,
-and the HCL `env` function still reads any environment variable. A file that an app reads in its own code is the
-app's to check.
+It limits only the file access those boundaries list. It does not limit the network or the environment: a mod can
+still name any database host, and the HCL `env` function still reads any environment variable, tokens included. A
+file that an app reads in its own code is the app's to check.
 
 ## Trust boundaries
 
@@ -91,7 +92,8 @@ Tests: `filepaths/contained_path_test.go`, `TestPermittedModInstallRoutes`,
 `TestLoadRefusesWorkspaceSymlinkOutside` in `workspace`.
 
 Not covered: mods are not signed. The lock file records a commit to find updates, and an install does not check a
-clone against it. A person's own symlink in the mods folder still loads. `<APP>_GIT_TOKEN` signs in to
+clone against it. A person's own symlink in the mods folder still loads, unless the setting is on and it leads
+outside the permitted folders. `<APP>_GIT_TOKEN` signs in to
 the git hosts that mods come from, so use a token that can only read mods.
 
 ### 3. Mod and config content that names files and databases
@@ -122,13 +124,15 @@ leaves that check on.
 |---|---|---|
 | Another account on the machine reads the saved token | `SaveToken` creates the file with mode 0600 | `pipes/login.go` |
 | A token is read in transit | Calls use HTTPS. The one exception is a connection's `cloud_host` set to the local test host, `localhost:7104` | `pipes/api.go`, `connection/pipes_connection_metadata.go` |
-| A connection's `cloud_host` sends the token elsewhere | `validate` refuses a value that does not end in a listed Pipes host | `connection/pipes_connection_metadata.go` |
+| A connection's `cloud_host` is mistyped | `validate` compares its ending with a list of Pipes hosts | `connection/pipes_connection_metadata.go` |
 | A snapshot shares more than intended | It is visible to its workspace only, unless the user asks to share it with anyone who has the link. SQL, source definitions and search paths are removed from its panels first | `pipes/snapshot.go`, `steampipeconfig/snapshot.go` |
 
 Tests: `TestPipesConnectionMetadata_validate` and `TestPipesConnectionMetadata_endpoint` in `connection`,
 `TestWriteStrippedJson_StripsProperties` in `steampipeconfig`. The `pipes` package has no tests.
 
-Not covered: a snapshot holds the query results, so whoever can open it can read them.
+Not covered: nothing here keeps a Pipes token from a mod, as a mod can read the environment. Do not run a mod you do
+not trust where a token is set. A snapshot also holds the query results, inputs, variables and its top-level search
+path, so whoever can open it can read them.
 
 ### 5. Credential files and output
 
