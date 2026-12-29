@@ -93,8 +93,8 @@ Tests: `filepaths/contained_path_test.go`, `TestPermittedModInstallRoutes`,
 
 Not covered: mods are not signed. The lock file records a commit to find updates, and an install does not check a
 clone against it. A person's own symlink in the mods folder still loads, unless the setting is on and it leads
-outside the permitted folders. `<APP>_GIT_TOKEN` signs in to
-the git hosts that mods come from, so use a token that can only read mods.
+outside the permitted folders. `<APP>_GIT_TOKEN` signs in to the git hosts that mods come from, so use a token that
+can only read mods.
 
 ### 3. Mod and config content that names files and databases
 
@@ -131,8 +131,8 @@ Tests: `TestPipesConnectionMetadata_validate` and `TestPipesConnectionMetadata_e
 `TestWriteStrippedJson_StripsProperties` in `steampipeconfig`. The `pipes` package has no tests.
 
 Not covered: nothing here keeps a Pipes token from a mod, as a mod can read the environment. Do not run a mod you do
-not trust where a token is set. A snapshot also holds the query results, inputs, variables and its top-level search
-path, so whoever can open it can read them.
+not trust where a token is set. A snapshot also holds the query results, inputs and variables, so whoever can open it
+can read them.
 
 ### 5. Credential files and output
 
