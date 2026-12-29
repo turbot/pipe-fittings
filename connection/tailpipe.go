@@ -97,24 +97,9 @@ func (c *TailpipeConnection) GetConnectionString(opts ...ConnectionStringOpt) (s
 	for _, opt := range opts {
 		opt(c)
 	}
-	args := []string{"connect", "--output", "json"}
-
 	// resolve the filters
 	filters := c.getFilters()
-	if from := filters.From; from != nil {
-		args = append(args, "--from", from.Format(time.RFC3339))
-	}
-	if to := filters.To; to != nil {
-		args = append(args, "--to", to.Format(time.RFC3339))
-	}
-
-	if len(filters.Indexes) > 0 {
-		args = append(args, "--index", fmt.Sprintf("\"%s\"", strings.Join(filters.Indexes, ",")))
-	}
-
-	if len(filters.Partitions) > 0 {
-		args = append(args, "--partition", fmt.Sprintf("\"%s\"", strings.Join(filters.Partitions, ",")))
-	}
+	args := tailpipeConnectArgs(filters)
 
 	// see if we already have a connection string for these filters
 	filterKey := filters.String()
@@ -239,6 +224,26 @@ func (c *TailpipeConnection) CtyValue() (cty.Value, error) {
 
 func (c *TailpipeConnection) setFilters(f *backend.DatabaseFilters) {
 	c.OverrideFilters = f
+}
+
+// tailpipeConnectArgs builds the arguments for the `tailpipe connect` command.
+// The command is run without a shell, so each index and partition is passed as its own flag:
+// a single quoted, comma-joined value would reach tailpipe as one literal filter value
+func tailpipeConnectArgs(filters *backend.DatabaseFilters) []string {
+	args := []string{"connect", "--output", "json"}
+	if from := filters.From; from != nil {
+		args = append(args, "--from", from.Format(time.RFC3339))
+	}
+	if to := filters.To; to != nil {
+		args = append(args, "--to", to.Format(time.RFC3339))
+	}
+	for _, index := range filters.Indexes {
+		args = append(args, "--index", index)
+	}
+	for _, partition := range filters.Partitions {
+		args = append(args, "--partition", partition)
+	}
+	return args
 }
 
 // resolve the active filters, either from the connection or the override
