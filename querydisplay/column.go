@@ -1,6 +1,7 @@
 package querydisplay
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -85,11 +86,15 @@ func ColumnValueAsString(val interface{}, col *queryresult.ColumnDef, opts ...Co
 	// possible types for colType are defined in pq/oid/types.go
 	switch col.DataType {
 	case "JSON", "JSONB":
-		bytes, err := json.Marshal(val)
-		if err != nil {
+		// Match BuildJSON: leave &, < and > as characters. Encode adds a
+		// trailing newline that a column value must not keep.
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(val); err != nil {
 			return "", err
 		}
-		return string(bytes), nil
+		return strings.TrimSuffix(buf.String(), "\n"), nil
 	case "DATE":
 		t, ok := val.(time.Time)
 		if ok {
