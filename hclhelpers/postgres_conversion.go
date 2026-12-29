@@ -55,7 +55,7 @@ func goToPostgresString(v any, sliceAsJson bool) (string, error) {
 			return "", err
 		}
 
-		return fmt.Sprintf("'%s'::jsonb", string(jsonBytes)), nil
+		return QuotePostgresString(string(jsonBytes)) + "::jsonb", nil
 	}
 	return str, nil
 }
@@ -141,7 +141,7 @@ func CtyToPostgresString(v cty.Value) (valStr string, err error) {
 		var json string
 		// wrap as postgres string
 		if json, err = CtyToJSON(v); err == nil {
-			valStr = fmt.Sprintf("'%s'::jsonb", json)
+			valStr = QuotePostgresString(json) + "::jsonb"
 		}
 	}
 
